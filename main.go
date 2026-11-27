@@ -51,14 +51,14 @@ func main() {
 
     app := fiber.New()
 
-    // Маршрут для ESP32
+    // Endpoint polled by ESP32
     app.Get("/rx6600", func(c fiber.Ctx) error {
         mu.RLock()
         defer mu.RUnlock()
         return c.JSON(latestAd)
     })
 
-    // Добавить ID в чёрный список и сразу убрать его с экрана ESP32
+    // Add listing ID to blacklist and immediately clear it from the ESP32 display
     app.Get("/ignore", func(c fiber.Ctx) error {
         id := c.Query("id")
         if id == "" {
@@ -70,7 +70,7 @@ func main() {
             f.WriteString("\n" + id)
         }
 
-        // Мгновенно сбрасываем карточку с экрана, если она совпала с добавленным ID
+        // Reset current ad on display immediately if it matches the ignored ID
         mu.Lock()
         if latestAd.ID == id {
             latestAd = AdResponse{Found: false}
@@ -80,13 +80,13 @@ func main() {
         return c.SendString("ID " + id + " added to ignore.txt")
     })
 
-    fmt.Println("Сервер запущен на порту 8080...")
+    fmt.Println("Server started on port 8080...")
     app.Listen(":8080")
 }
 
-// Завершаем только те процессы chrome.exe, которые используют папку chrome-profile (личный Chrome не трогаем)
+// Terminate lingering parser Chrome processes using chrome-profile (keeps personal Chrome intact)
 func killOldParserChrome() {
-    fmt.Println("Очищаю зависшие процессы браузера парсера...")
+    fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
         "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe' AND CommandLine LIKE '%chrome-profile%'\" | Invoke-CimMethod -MethodName Terminate")
     cmd.Run()
@@ -113,6 +113,7 @@ func loadConfig() Config {
     return cfg
 }
 
+// UDP broadcast listener for automatic server IP discovery by ESP32
 func startUDPDiscovery() {
     addr, err := net.ResolveUDPAddr("udp", ":8888")
     if err != nil {
@@ -144,7 +145,7 @@ func containsStopWord(text string, stopWords []string) bool {
 }
 
 func startParserLoop() {
-    // При каждом запуске программы сначала убиваем старые процессы браузера парсера
+    // Kill stale parser browser instances before launching a new one
     killOldParserChrome()
 
     u := launcher.New().
@@ -166,8 +167,9 @@ func startParserLoop() {
         totalItemsChecked := 0
 
         for _, target := range cfg.Targets {
+            // s=104 (newest first), localPriority=1 (selected city only, exclude cross-region delivery)
             searchURL := fmt.Sprintf("%s/%s?q=%s&s=104&localPriority=1", BASE_SITE, cfg.City, url.QueryEscape(target.Query))
-            fmt.Printf("Проверяю свежие [%s] до %d руб. (Саратов)...\n", target.Query, target.MaxPrice)
+            fmt.Printf("Checking fresh [%s] up to %d RUB...\n", target.Query, target.MaxPrice)
 
             page.MustNavigate(searchURL)
             time.Sleep(7 * time.Second)
@@ -179,16 +181,19 @@ func startParserLoop() {
             totalItemsChecked += len(items)
 
             for _, item := range items {
+                // 1. Extract listing ID
                 idPtr, err := item.Attribute("data-item-id")
                 if err != nil || idPtr == nil {
                     continue
                 }
                 id := *idPtr
 
+                // 2. Skip blacklisted IDs
                 if ignored[id] {
                     continue
                 }
 
+                // 3. Enforce city match via listing URL prefix
                 linkEl, err := item.Element(`a[itemprop="url"]`)
                 if err == nil {
                     hrefPtr, _ := linkEl.Attribute("href")
@@ -199,6 +204,7 @@ func startParserLoop() {
                     }
                 }
 
+                // 4. Read title and filter out stop-words
                 titleEl, err := item.Element(`[itemprop="name"]`)
                 if err != nil {
                     continue
@@ -208,6 +214,7 @@ func startParserLoop() {
                     continue
                 }
 
+                // 5. Read snippet description (if available) and check stop-words
                 descEl, err := item.Element(`[itemprop="description"]`)
                 if err == nil {
                     if containsStopWord(descEl.MustText(), cfg.StopWords) {
@@ -215,6 +222,7 @@ func startParserLoop() {
                     }
                 }
 
+                // 6. Validate price range
                 priceEl, err := item.Element(`[itemprop="price"]`)
                 if err != nil {
                     continue
@@ -226,6 +234,7 @@ func startParserLoop() {
                     continue
                 }
 
+                // Found the newest matching listing
                 freshAd = AdResponse{
                     Found: true,
                     ID:    id,
@@ -246,18 +255,19 @@ func startParserLoop() {
             mu.Lock()
             latestAd = freshAd
             mu.Unlock()
-            fmt.Printf("==> НАЙДЕНО В САРАТОВЕ: %s | %d руб. | ID: %s\n", freshAd.Title, freshAd.Price, freshAd.ID)
+            fmt.Printf("==> FRESH DEAL FOUND: %s | %d RUB | ID: %s\n", freshAd.Title, freshAd.Price, freshAd.ID)
         } else if totalItemsChecked > 0 {
             mu.Lock()
             latestAd = AdResponse{Found: false}
             mu.Unlock()
-            fmt.Println("Свежих объявлений в Саратове по заданным условиям пока нет.")
+            fmt.Println("No fresh listings matching criteria.")
         }
 
         time.Sleep(3 * time.Minute)
     }
 }
 
+// Parse ignore.txt into a lookup map
 func loadIgnoredIDs(filename string) map[string]bool {
     res := make(map[string]bool)
     data, err := os.ReadFile(filename)
@@ -274,6 +284,7 @@ func loadIgnoredIDs(filename string) map[string]bool {
     return res
 }
 
+// Transliterate Cyrillic characters to Latin for SSD1306 OLED compatibility
 func transliterate(s string) string {
     tr := map[rune]string{
         'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e",
