@@ -70,7 +70,6 @@ func main() {
             f.WriteString("\n" + id)
         }
 
-        // Reset current ad on display immediately if it matches the ignored ID
         mu.Lock()
         if latestAd.ID == id {
             latestAd = AdResponse{Found: false}
@@ -84,7 +83,7 @@ func main() {
     app.Listen(":8080")
 }
 
-// Terminate lingering parser Chrome processes using chrome-profile (keeps personal Chrome intact)
+// Terminate lingering parser Chrome processes using chrome-profile
 func killOldParserChrome() {
     fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -144,8 +143,16 @@ func containsStopWord(text string, stopWords []string) bool {
     return false
 }
 
+// Check if the listing was posted today
+func isPostedToday(dateText string) bool {
+    lower := strings.ToLower(dateText)
+    return strings.Contains(lower, "сегодня") ||
+        strings.Contains(lower, "минут") ||
+        strings.Contains(lower, "час") ||
+        strings.Contains(lower, "только что")
+}
+
 func startParserLoop() {
-    // Kill stale parser browser instances before launching a new one
     killOldParserChrome()
 
     u := launcher.New().
@@ -167,9 +174,9 @@ func startParserLoop() {
         totalItemsChecked := 0
 
         for _, target := range cfg.Targets {
-            // s=104 (newest first), localPriority=1 (selected city only, exclude cross-region delivery)
+            // s=104 (newest first), localPriority=1 (selected city only)
             searchURL := fmt.Sprintf("%s/%s?q=%s&s=104&localPriority=1", BASE_SITE, cfg.City, url.QueryEscape(target.Query))
-            fmt.Printf("Checking fresh [%s] up to %d RUB...\n", target.Query, target.MaxPrice)
+            fmt.Printf("Checking today's [%s] up to %d RUB...\n", target.Query, target.MaxPrice)
 
             page.MustNavigate(searchURL)
             time.Sleep(7 * time.Second)
@@ -193,7 +200,15 @@ func startParserLoop() {
                     continue
                 }
 
-                // 3. Enforce city match via listing URL prefix
+                // 3. Enforce today-only listings
+                dateEl, err := item.Element(`[data-marker="item-date"]`)
+                if err == nil {
+                    if !isPostedToday(dateEl.MustText()) {
+                        continue
+                    }
+                }
+
+                // 4. Enforce city match via listing URL prefix
                 linkEl, err := item.Element(`a[itemprop="url"]`)
                 if err == nil {
                     hrefPtr, _ := linkEl.Attribute("href")
@@ -204,7 +219,7 @@ func startParserLoop() {
                     }
                 }
 
-                // 4. Read title and filter out stop-words
+                // 5. Read title and filter out stop-words
                 titleEl, err := item.Element(`[itemprop="name"]`)
                 if err != nil {
                     continue
@@ -214,7 +229,7 @@ func startParserLoop() {
                     continue
                 }
 
-                // 5. Read snippet description (if available) and check stop-words
+                // 6. Read snippet description (if available) and check stop-words
                 descEl, err := item.Element(`[itemprop="description"]`)
                 if err == nil {
                     if containsStopWord(descEl.MustText(), cfg.StopWords) {
@@ -222,7 +237,7 @@ func startParserLoop() {
                     }
                 }
 
-                // 6. Validate price range
+                // 7. Validate price range
                 priceEl, err := item.Element(`[itemprop="price"]`)
                 if err != nil {
                     continue
@@ -234,7 +249,7 @@ func startParserLoop() {
                     continue
                 }
 
-                // Found the newest matching listing
+                // Found today's newest matching listing
                 freshAd = AdResponse{
                     Found: true,
                     ID:    id,
@@ -255,12 +270,12 @@ func startParserLoop() {
             mu.Lock()
             latestAd = freshAd
             mu.Unlock()
-            fmt.Printf("==> FRESH DEAL FOUND: %s | %d RUB | ID: %s\n", freshAd.Title, freshAd.Price, freshAd.ID)
+            fmt.Printf("==> TODAY'S DEAL FOUND: %s | %d RUB | ID: %s\n", freshAd.Title, freshAd.Price, freshAd.ID)
         } else if totalItemsChecked > 0 {
             mu.Lock()
             latestAd = AdResponse{Found: false}
             mu.Unlock()
-            fmt.Println("No fresh listings matching criteria.")
+            fmt.Println("No listings posted today matching criteria.")
         }
 
         time.Sleep(3 * time.Minute)
