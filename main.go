@@ -7,7 +7,6 @@ import (
     "net"
     "os"
     "os/exec"
-	"path/filepath"
     "regexp"
     "strconv"
     "strings"
@@ -197,7 +196,7 @@ func simulateHumanBehavior(page *rod.Page) {
 func startParserLoop() {
     killOldParserChrome()
 
-    profileDir, _ := filepath.Abs("chrome-profile"); u := launcher.New().Leakless(false).Headless(false).NoSandbox(true).UserDataDir(profileDir).MustLaunch()
+    u := launcher.New().Leakless(false).Headless(false).NoSandbox(true).MustLaunch()
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
@@ -393,6 +392,8 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
+
 
 
 
