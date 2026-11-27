@@ -1,4 +1,4 @@
-#include <WiFi.h>
+﻿#include <WiFi.h>
 #include <WiFiUdp.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -6,16 +6,16 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
-// Настройки дисплея SSD1306 (128x64, I2C адрес 0x3C)
+// SSD1306 OLED display configuration (128x64, I2C address 0x3C)
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
-// Настройки Wi-Fi
+// Wi-Fi credentials
 const char* ssid = "YOUR_WIFI_NAME";
 const char* password = "YOUR_WIFI_PASSWORD";
 
-// Начальный IP ПК (обновится сам через UDP, если роутер выдаст новый)
+// Initial PC IP address (auto-updated via UDP discovery if DHCP reassigns it)
 String serverIP = "192.168.0.100";
 WiFiUDP udp;
 
@@ -29,7 +29,7 @@ void connectWiFi() {
   WiFi.disconnect(true);
   delay(100);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false); // Отключаем сон Wi-Fi модема для стабильной связи
+  WiFi.setSleep(false); // Disable Wi-Fi modem sleep for stable HTTP requests
   WiFi.begin(ssid, password);
 
   unsigned long startAttemptTime = millis();
@@ -59,7 +59,7 @@ void connectWiFi() {
   delay(1000);
 }
 
-// Автопоиск актуального IP компьютера в домашней сети
+// Auto-discover the current local IP of the PC server via UDP broadcast
 bool findServerIP() {
   display.clearDisplay();
   display.setTextSize(1);
@@ -112,14 +112,14 @@ void loop() {
   }
 
   HTTPClient http;
-  http.setReuse(false);    // Убирает зависания и ошибку -11
-  http.setTimeout(10000);  // Таймаут 10 секунд
+  http.setReuse(false);    // Prevent Keep-Alive hangs and -11 timeout errors
+  http.setTimeout(10000);  // 10-second response timeout
   
   String url = "http://" + serverIP + ":8080/rx6600";
   http.begin(url);
   int httpCode = http.GET();
 
-  // Если сервер не ответил по старому IP (код <= 0), ищем новый IP в сети
+  // If server is unreachable at the cached IP, trigger UDP auto-discovery
   if (httpCode <= 0) {
     http.end();
     if (findServerIP()) {
@@ -144,12 +144,12 @@ void loop() {
         const char* title = doc["title"] | "No title";
         const char* id = doc["id"] | "-";
 
-        // Крупно выводим цену
+        // Display price in large font
         display.setTextSize(2);
         display.print(price);
         display.println(" RUB");
 
-        // Мелко выводим название и ID
+        // Display item title and listing ID in small font
         display.setTextSize(1);
         display.println("----------------");
         display.println(title);
@@ -157,9 +157,9 @@ void loop() {
         display.println(id);
       } else {
         display.setTextSize(1);
-        display.println("RX 6600 Saratov:");
+        display.println("Avito Radar:");
         display.println();
-        display.println("No new ads (ignored)");
+        display.println("No new ads found");
       }
     } else {
       display.setTextSize(1);
@@ -178,6 +178,6 @@ void loop() {
   display.display();
   http.end();
 
-  // Опрашиваем сервер раз в 30 секунд
+  // Poll the server every 30 seconds
   delay(30000);
 }
