@@ -251,13 +251,11 @@ func startParserLoop() {
         } else {
             page.Mouse.Scroll(0, -3000, 6)
             randomSleepMs(500, 1200)
-            searchBtn, err := page.Element(`[data-marker="search-form/submit-button"]`)
+            searchBtn, err := page.Timeout(5 * time.Second).Element(`[data-marker="search-form/submit-button"]`)
             if err == nil {
-                searchBtn.Hover()
-                randomSleepMs(200, 500)
-                searchBtn.MustClick()
+                _ = searchBtn.Timeout(5 * time.Second).Click("left", 1)
             } else {
-                page.MustNavigate(feedURL)
+                _ = page.Timeout(15 * time.Second).Navigate(feedURL)
             }
         }
 
@@ -412,7 +410,9 @@ func startParserLoop() {
             fmt.Println("Taking a short human break (6-8 mins)...")
             randomSleep(360, 480)
         } else {
-            randomSleep(180, 300)
+            waitSec := 180 + rand.Intn(121)
+            fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
+            time.Sleep(time.Duration(waitSec) * time.Second)
         }
     }
 }
@@ -456,4 +456,5 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
 
