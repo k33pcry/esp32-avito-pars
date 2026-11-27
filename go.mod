@@ -3,8 +3,12 @@ module avito-esp32
 go 1.27.3
 
 require (
-	github.com/go-rod/rod v0.116.2 // indirect
-	github.com/gofiber/fiber/v3 v3.7.0 // indirect
+	github.com/go-rod/rod v0.116.2
+	github.com/go-rod/stealth v0.4.9
+	github.com/gofiber/fiber/v3 v3.7.0
+)
+
+require (
 	github.com/gofiber/schema v1.9.3 // indirect
 	github.com/gofiber/utils/v2 v2.6.4 // indirect
 	github.com/google/uuid v1.6.0 // indirect

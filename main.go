@@ -3,8 +3,8 @@
 import (
     "encoding/json"
     "fmt"
+    "math/rand"
     "net"
-    "net/url"
     "os"
     "os/exec"
     "regexp"
@@ -15,6 +15,7 @@ import (
 
     "github.com/go-rod/rod"
     "github.com/go-rod/rod/lib/launcher"
+    "github.com/go-rod/stealth"
     "github.com/gofiber/fiber/v3"
 )
 
@@ -51,14 +52,12 @@ func main() {
 
     app := fiber.New()
 
-    // Endpoint polled by ESP32
     app.Get("/rx6600", func(c fiber.Ctx) error {
         mu.RLock()
         defer mu.RUnlock()
         return c.JSON(latestAd)
     })
 
-    // Add listing ID to blacklist and immediately clear it from the ESP32 display
     app.Get("/ignore", func(c fiber.Ctx) error {
         id := c.Query("id")
         if id == "" {
@@ -83,7 +82,6 @@ func main() {
     app.Listen(":8080")
 }
 
-// Terminate lingering parser Chrome processes using chrome-profile
 func killOldParserChrome() {
     fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -96,13 +94,11 @@ func loadConfig() Config {
     cfg := Config{
         City:      "saratov/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
         CitySlug:  "/saratov/",
-        MinPrice:  10000,
+        MinPrice:  12000,
         StopWords: []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
         Targets: []SearchTarget{
-            {Query: "rx 6600", MaxPrice: 15500},
-            {Query: "rx 6700 xt", MaxPrice: 21000},
-            {Query: "rx 6800 xt", MaxPrice: 27000},
-            {Query: "rtx 4060", MaxPrice: 24000},
+            {Query: "rx 6600 xt", MaxPrice: 17500},
+            {Query: "rtx 4060", MaxPrice: 24500},
         },
     }
     data, err := os.ReadFile("config.json")
@@ -112,7 +108,6 @@ func loadConfig() Config {
     return cfg
 }
 
-// UDP broadcast listener for automatic server IP discovery by ESP32
 func startUDPDiscovery() {
     addr, err := net.ResolveUDPAddr("udp", ":8888")
     if err != nil {
@@ -143,13 +138,36 @@ func containsStopWord(text string, stopWords []string) bool {
     return false
 }
 
-// Check if the listing was posted today
 func isPostedToday(dateText string) bool {
     lower := strings.ToLower(dateText)
     return strings.Contains(lower, "сегодня") ||
         strings.Contains(lower, "минут") ||
         strings.Contains(lower, "час") ||
         strings.Contains(lower, "только что")
+}
+
+// Match listing title against targets list (checks longer/more specific model names first, e.g., "rx 6600 xt" before "rx 6600")
+func matchTarget(title string, targets []SearchTarget) (SearchTarget, bool) {
+    lowerTitle := strings.ToLower(title)
+    var bestMatch SearchTarget
+    matched := false
+
+    for _, t := range targets {
+        q := strings.ToLower(strings.TrimSpace(t.Query))
+        if q != "" && strings.Contains(lowerTitle, q) {
+            // Prefer longer query match so "rtx 3070 ti" overrides "rtx 3070"
+            if !matched || len(q) > len(bestMatch.Query) {
+                bestMatch = t
+                matched = true
+            }
+        }
+    }
+    return bestMatch, matched
+}
+
+func randomSleep(minSec, maxSec int) {
+    sec := minSec + rand.Intn(maxSec-minSec+1)
+    time.Sleep(time.Duration(sec) * time.Second)
 }
 
 func startParserLoop() {
@@ -159,48 +177,56 @@ func startParserLoop() {
         Leakless(false).
         Headless(false).
         UserDataDir("chrome-profile").
+        Set("disable-blink-features", "AutomationControlled").
         MustLaunch()
 
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
-    page := browser.MustPage(BASE_SITE)
+    page := stealth.MustPage(browser)
+    page.MustNavigate(BASE_SITE)
+    randomSleep(4, 7)
 
     for {
         cfg := loadConfig()
         ignored := loadIgnoredIDs("ignore.txt")
 
-        var freshAd AdResponse
-        totalItemsChecked := 0
+        // Open ONLY ONE general category page sorted by newest (s=104) instead of 16 separate requests!
+        feedURL := fmt.Sprintf("%s/%s?s=104&localPriority=1", BASE_SITE, cfg.City)
+        fmt.Printf("Scanning fresh category feed (%d models in watchlist)...\n", len(cfg.Targets))
 
-        for _, target := range cfg.Targets {
-            // s=104 (newest first), localPriority=1 (selected city only)
-            searchURL := fmt.Sprintf("%s/%s?q=%s&s=104&localPriority=1", BASE_SITE, cfg.City, url.QueryEscape(target.Query))
-            fmt.Printf("Checking today's [%s] up to %d RUB...\n", target.Query, target.MaxPrice)
+        page.MustNavigate(feedURL)
+        randomSleep(6, 10)
 
-            page.MustNavigate(searchURL)
-            time.Sleep(7 * time.Second)
-
-            items, err := page.Elements(`[data-marker="item"]`)
-            if err != nil {
+        html, err := page.HTML()
+        if err == nil {
+            lowerHTML := strings.ToLower(html)
+            if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
+                fmt.Println("WARNING: IP block / Captcha detected! Pausing for 15 minutes...")
+                time.Sleep(15 * time.Minute)
                 continue
             }
-            totalItemsChecked += len(items)
+        }
 
+        // Simulate human scroll to load lazy items
+        page.Mouse.Scroll(0, float64(400+rand.Intn(500)), 6)
+        randomSleep(2, 4)
+
+        var freshAd AdResponse
+        items, err := page.Elements(`[data-marker="item"]`)
+
+        if err == nil {
             for _, item := range items {
-                // 1. Extract listing ID
                 idPtr, err := item.Attribute("data-item-id")
                 if err != nil || idPtr == nil {
                     continue
                 }
                 id := *idPtr
 
-                // 2. Skip blacklisted IDs
                 if ignored[id] {
                     continue
                 }
 
-                // 3. Enforce today-only listings
                 dateEl, err := item.Element(`[data-marker="item-date"]`)
                 if err == nil {
                     if !isPostedToday(dateEl.MustText()) {
@@ -208,7 +234,6 @@ func startParserLoop() {
                     }
                 }
 
-                // 4. Enforce city match via listing URL prefix
                 linkEl, err := item.Element(`a[itemprop="url"]`)
                 if err == nil {
                     hrefPtr, _ := linkEl.Attribute("href")
@@ -219,7 +244,6 @@ func startParserLoop() {
                     }
                 }
 
-                // 5. Read title and filter out stop-words
                 titleEl, err := item.Element(`[itemprop="name"]`)
                 if err != nil {
                     continue
@@ -229,7 +253,12 @@ func startParserLoop() {
                     continue
                 }
 
-                // 6. Read snippet description (if available) and check stop-words
+                // Check if the card matches any of the 16 models in config.json
+                target, ok := matchTarget(title, cfg.Targets)
+                if !ok {
+                    continue
+                }
+
                 descEl, err := item.Element(`[itemprop="description"]`)
                 if err == nil {
                     if containsStopWord(descEl.MustText(), cfg.StopWords) {
@@ -237,7 +266,6 @@ func startParserLoop() {
                     }
                 }
 
-                // 7. Validate price range
                 priceEl, err := item.Element(`[itemprop="price"]`)
                 if err != nil {
                     continue
@@ -245,11 +273,11 @@ func startParserLoop() {
                 priceStr, _ := priceEl.Attribute("content")
                 price, _ := strconv.Atoi(*priceStr)
 
+                // Check against the specific model's max_price from config.json
                 if price < cfg.MinPrice || (target.MaxPrice > 0 && price > target.MaxPrice) {
                     continue
                 }
 
-                // Found today's newest matching listing
                 freshAd = AdResponse{
                     Found: true,
                     ID:    id,
@@ -258,12 +286,6 @@ func startParserLoop() {
                 }
                 break
             }
-
-            if freshAd.Found {
-                break
-            }
-
-            time.Sleep(3 * time.Second)
         }
 
         if freshAd.Found {
@@ -271,18 +293,18 @@ func startParserLoop() {
             latestAd = freshAd
             mu.Unlock()
             fmt.Printf("==> TODAY'S DEAL FOUND: %s | %d RUB | ID: %s\n", freshAd.Title, freshAd.Price, freshAd.ID)
-        } else if totalItemsChecked > 0 {
+        } else if err == nil && len(items) > 0 {
             mu.Lock()
             latestAd = AdResponse{Found: false}
             mu.Unlock()
-            fmt.Println("No listings posted today matching criteria.")
+            fmt.Println("No matching listings posted today in feed.")
         }
 
-        time.Sleep(3 * time.Minute)
+        // Wait 3 to 5 minutes before next single-page check
+        randomSleep(180, 300)
     }
 }
 
-// Parse ignore.txt into a lookup map
 func loadIgnoredIDs(filename string) map[string]bool {
     res := make(map[string]bool)
     data, err := os.ReadFile(filename)
@@ -299,7 +321,6 @@ func loadIgnoredIDs(filename string) map[string]bool {
     return res
 }
 
-// Transliterate Cyrillic characters to Latin for SSD1306 OLED compatibility
 func transliterate(s string) string {
     tr := map[rune]string{
         'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e",
