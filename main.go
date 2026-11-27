@@ -16,7 +16,6 @@ import (
     "github.com/go-rod/rod"
     "github.com/go-rod/rod/lib/launcher"
     "github.com/go-rod/rod/lib/proto"
-    "github.com/go-rod/stealth"
     "github.com/gofiber/fiber/v3"
 )
 
@@ -53,14 +52,12 @@ func main() {
 
     app := fiber.New()
 
-    // Endpoint polled by ESP32
     app.Get("/rx6600", func(c fiber.Ctx) error {
         mu.RLock()
         defer mu.RUnlock()
         return c.JSON(latestAd)
     })
 
-    // Add listing ID to blacklist and immediately clear it from the ESP32 display
     app.Get("/ignore", func(c fiber.Ctx) error {
         id := c.Query("id")
         if id == "" {
@@ -85,7 +82,6 @@ func main() {
     app.Listen(":8080")
 }
 
-// Terminate lingering parser Chrome processes using chrome-profile
 func killOldParserChrome() {
     fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -112,7 +108,6 @@ func loadConfig() Config {
     return cfg
 }
 
-// UDP broadcast listener for automatic server IP discovery by ESP32
 func startUDPDiscovery() {
     addr, err := net.ResolveUDPAddr("udp", ":8888")
     if err != nil {
@@ -177,7 +172,6 @@ func randomSleepMs(minMs, maxMs int) {
     time.Sleep(time.Duration(ms) * time.Millisecond)
 }
 
-// Simulate organic human mouse movements and variable-speed scrolling
 func simulateHumanBehavior(page *rod.Page) {
     moves := 2 + rand.Intn(2)
     for i := 0; i < moves; i++ {
@@ -202,18 +196,23 @@ func simulateHumanBehavior(page *rod.Page) {
 func startParserLoop() {
     killOldParserChrome()
 
-    u := launcher.New().
+    l := launcher.New().
         Leakless(false).
         Headless(false).
         UserDataDir("chrome-profile").
-        Set("disable-blink-features", "AutomationControlled").
-        Set("window-size", "1366,768").
-        MustLaunch()
+        Set("disable-blink-features", "AutomationControlled")
 
+    if path, exists := launcher.LookPath(); exists {
+        fmt.Println("Using system browser:", path)
+        l = l.Bin(path)
+    }
+
+    u := l.MustLaunch()
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
-    page := stealth.MustPage(browser)
+    page := browser.MustPage("")
+    page.MustEvalOnNewDocument(`Object.defineProperty(navigator, 'webdriver', {get: () => undefined})`)
 
     page.MustNavigate(BASE_SITE)
     randomSleep(4, 7)
@@ -229,15 +228,23 @@ func startParserLoop() {
         feedURL := fmt.Sprintf("%s/%s?s=104&localPriority=1", BASE_SITE, cfg.City)
         fmt.Printf("[Cycle #%d] Scanning fresh category feed (%d models in watchlist)...\n", cycleCount, len(cfg.Targets))
 
-        if cycleCount == 1 || cycleCount%8 == 0 {
+        if cycleCount == 1 {
             page.MustNavigate(feedURL)
         } else {
-            page.MustReload()
+            page.Mouse.Scroll(0, -1000, 5)
+            randomSleepMs(500, 1200)
+            searchBtn, err := page.Element(`[data-marker="search-form/submit-button"]`)
+            if err == nil {
+                searchBtn.Hover()
+                randomSleepMs(200, 500)
+                searchBtn.MustClick()
+            } else {
+                page.MustNavigate(feedURL)
+            }
         }
 
         randomSleep(6, 10)
 
-        // Check for IP block / Captcha
         html, err := page.HTML()
         if err == nil {
             lowerHTML := strings.ToLower(html)

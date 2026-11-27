@@ -4,7 +4,6 @@ go 1.27.3
 
 require (
 	github.com/go-rod/rod v0.116.2
-	github.com/go-rod/stealth v0.4.9
 	github.com/gofiber/fiber/v3 v3.7.0
 )
 
