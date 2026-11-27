@@ -202,10 +202,7 @@ func startParserLoop() {
         UserDataDir("chrome-profile").
         Set("disable-blink-features", "AutomationControlled")
 
-    if path, exists := launcher.LookPath(); exists {
-        fmt.Println("Using system browser:", path)
-        l = l.Bin(path)
-    }
+
 
     u := l.MustLaunch()
     browser := rod.New().ControlURL(u).MustConnect()
@@ -403,3 +400,4 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
