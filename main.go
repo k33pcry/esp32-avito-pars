@@ -15,7 +15,6 @@ import (
 
     "github.com/go-rod/rod"
     "github.com/go-rod/rod/lib/launcher"
-    "github.com/go-rod/rod/lib/proto"
     "github.com/gofiber/fiber/v3"
 )
 
@@ -177,8 +176,7 @@ func simulateHumanBehavior(page *rod.Page) {
     for i := 0; i < moves; i++ {
         targetX := float64(250 + rand.Intn(850))
         targetY := float64(180 + rand.Intn(550))
-        steps := 8 + rand.Intn(10)
-        page.Mouse.MoveLinear(proto.Point{X: targetX, Y: targetY}, steps)
+        page.Mouse.MustMoveTo(targetX, targetY)
         randomSleepMs(300, 900)
     }
 
@@ -392,6 +390,9 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
+
+
 
 
 
