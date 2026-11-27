@@ -410,7 +410,7 @@ func startParserLoop() {
             fmt.Println("Taking a short human break (6-8 mins)...")
             randomSleep(360, 480)
         } else {
-            waitSec := 180 + rand.Intn(121)
+            waitSec := 140 + rand.Intn(31)
             fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
             time.Sleep(time.Duration(waitSec) * time.Second)
         }
@@ -456,6 +456,7 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
 
 
 
