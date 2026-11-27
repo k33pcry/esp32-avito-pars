@@ -15,6 +15,7 @@ import (
 
     "github.com/go-rod/rod"
     "github.com/go-rod/rod/lib/launcher"
+    "github.com/go-rod/rod/lib/proto"
     "github.com/go-rod/stealth"
     "github.com/gofiber/fiber/v3"
 )
@@ -52,12 +53,14 @@ func main() {
 
     app := fiber.New()
 
+    // Endpoint polled by ESP32
     app.Get("/rx6600", func(c fiber.Ctx) error {
         mu.RLock()
         defer mu.RUnlock()
         return c.JSON(latestAd)
     })
 
+    // Add listing ID to blacklist and immediately clear it from the ESP32 display
     app.Get("/ignore", func(c fiber.Ctx) error {
         id := c.Query("id")
         if id == "" {
@@ -82,6 +85,7 @@ func main() {
     app.Listen(":8080")
 }
 
+// Terminate lingering parser Chrome processes using chrome-profile
 func killOldParserChrome() {
     fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -108,6 +112,7 @@ func loadConfig() Config {
     return cfg
 }
 
+// UDP broadcast listener for automatic server IP discovery by ESP32
 func startUDPDiscovery() {
     addr, err := net.ResolveUDPAddr("udp", ":8888")
     if err != nil {
@@ -145,8 +150,6 @@ func isPostedToday(dateText string) bool {
         strings.Contains(lower, "час") ||
         strings.Contains(lower, "только что")
 }
-
-// Match listing title against targets list (checks longer/more specific model names first, e.g., "rx 6600 xt" before "rx 6600")
 func matchTarget(title string, targets []SearchTarget) (SearchTarget, bool) {
     lowerTitle := strings.ToLower(title)
     var bestMatch SearchTarget
@@ -155,7 +158,6 @@ func matchTarget(title string, targets []SearchTarget) (SearchTarget, bool) {
     for _, t := range targets {
         q := strings.ToLower(strings.TrimSpace(t.Query))
         if q != "" && strings.Contains(lowerTitle, q) {
-            // Prefer longer query match so "rtx 3070 ti" overrides "rtx 3070"
             if !matched || len(q) > len(bestMatch.Query) {
                 bestMatch = t
                 matched = true
@@ -170,6 +172,33 @@ func randomSleep(minSec, maxSec int) {
     time.Sleep(time.Duration(sec) * time.Second)
 }
 
+func randomSleepMs(minMs, maxMs int) {
+    ms := minMs + rand.Intn(maxMs-minMs+1)
+    time.Sleep(time.Duration(ms) * time.Millisecond)
+}
+
+// Simulate organic human mouse movements and variable-speed scrolling
+func simulateHumanBehavior(page *rod.Page) {
+    moves := 2 + rand.Intn(2)
+    for i := 0; i < moves; i++ {
+        targetX := float64(250 + rand.Intn(850))
+        targetY := float64(180 + rand.Intn(550))
+        steps := 8 + rand.Intn(10)
+        page.Mouse.MoveLinear(proto.Point{X: targetX, Y: targetY}, steps)
+        randomSleepMs(300, 900)
+    }
+
+    scrollDown := float64(350 + rand.Intn(450))
+    page.Mouse.Scroll(0, scrollDown, 6+rand.Intn(5))
+    randomSleepMs(800, 1800)
+
+    if rand.Intn(100) < 45 {
+        scrollUp := -float64(100 + rand.Intn(200))
+        page.Mouse.Scroll(0, scrollUp, 4+rand.Intn(4))
+        randomSleepMs(500, 1200)
+    }
+}
+
 func startParserLoop() {
     killOldParserChrome()
 
@@ -178,45 +207,61 @@ func startParserLoop() {
         Headless(false).
         UserDataDir("chrome-profile").
         Set("disable-blink-features", "AutomationControlled").
+        Set("window-size", "1366,768").
         MustLaunch()
 
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
     page := stealth.MustPage(browser)
+
     page.MustNavigate(BASE_SITE)
     randomSleep(4, 7)
+    simulateHumanBehavior(page)
+
+    cycleCount := 0
 
     for {
+        cycleCount++
         cfg := loadConfig()
         ignored := loadIgnoredIDs("ignore.txt")
 
-        // Open ONLY ONE general category page sorted by newest (s=104) instead of 16 separate requests!
         feedURL := fmt.Sprintf("%s/%s?s=104&localPriority=1", BASE_SITE, cfg.City)
-        fmt.Printf("Scanning fresh category feed (%d models in watchlist)...\n", len(cfg.Targets))
+        fmt.Printf("[Cycle #%d] Scanning fresh category feed (%d models in watchlist)...\n", cycleCount, len(cfg.Targets))
 
-        page.MustNavigate(feedURL)
+        if cycleCount == 1 || cycleCount%8 == 0 {
+            page.MustNavigate(feedURL)
+        } else {
+            page.MustReload()
+        }
+
         randomSleep(6, 10)
 
+        // Check for IP block / Captcha
         html, err := page.HTML()
         if err == nil {
             lowerHTML := strings.ToLower(html)
             if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
-                fmt.Println("WARNING: IP block / Captcha detected! Pausing for 15 minutes...")
-                time.Sleep(15 * time.Minute)
+                fmt.Println("WARNING: IP block / Captcha detected! Waiting 3 mins (or solve captcha in browser to resume immediately)...")
+                for i := 0; i < 12; i++ {
+                    time.Sleep(15 * time.Second)
+                    h, e := page.HTML()
+                    if e == nil && !strings.Contains(strings.ToLower(h), "доступ ограничен") && !strings.Contains(strings.ToLower(h), "проблема с ip") {
+                        fmt.Println("Block/Captcha cleared! Resuming scan...")
+                        break
+                    }
+                }
                 continue
             }
         }
 
-        // Simulate human scroll to load lazy items
-        page.Mouse.Scroll(0, float64(400+rand.Intn(500)), 6)
-        randomSleep(2, 4)
+        simulateHumanBehavior(page)
 
         var freshAd AdResponse
         items, err := page.Elements(`[data-marker="item"]`)
 
         if err == nil {
-            for _, item := range items {
+            for idx, item := range items {
                 idPtr, err := item.Attribute("data-item-id")
                 if err != nil || idPtr == nil {
                     continue
@@ -253,7 +298,6 @@ func startParserLoop() {
                     continue
                 }
 
-                // Check if the card matches any of the 16 models in config.json
                 target, ok := matchTarget(title, cfg.Targets)
                 if !ok {
                     continue
@@ -273,9 +317,13 @@ func startParserLoop() {
                 priceStr, _ := priceEl.Attribute("content")
                 price, _ := strconv.Atoi(*priceStr)
 
-                // Check against the specific model's max_price from config.json
                 if price < cfg.MinPrice || (target.MaxPrice > 0 && price > target.MaxPrice) {
                     continue
+                }
+
+                if idx < 10 {
+                    item.Hover()
+                    randomSleepMs(400, 900)
                 }
 
                 freshAd = AdResponse{
@@ -300,8 +348,12 @@ func startParserLoop() {
             fmt.Println("No matching listings posted today in feed.")
         }
 
-        // Wait 3 to 5 minutes before next single-page check
-        randomSleep(180, 300)
+        if cycleCount%12 == 0 {
+            fmt.Println("Taking a short human break (6-8 mins)...")
+            randomSleep(360, 480)
+        } else {
+            randomSleep(180, 300)
+        }
     }
 }
 
@@ -344,4 +396,3 @@ func transliterate(s string) string {
     }
     return out.String()
 }
-
