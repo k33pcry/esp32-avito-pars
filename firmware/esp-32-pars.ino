@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <math.h>
 
 // SSD1306 OLED display configuration (128x64, I2C address 0x3C)
 #define SCREEN_WIDTH 128
@@ -93,6 +94,67 @@ bool findServerIP() {
   return false;
 }
 
+// Smooth radar sweep & expanding pulse animation while waiting between checks
+void playRadarIdleAnimation(unsigned long durationMs) {
+  unsigned long start = millis();
+  int frame = 0;
+
+  while (millis() - start < durationMs) {
+    display.clearDisplay();
+
+    // Header
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("AVITO RADAR [ACTIVE]");
+    display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
+
+    // Radar center on the left side
+    int cx = 28;
+    int cy = 38;
+    int maxR = 22;
+
+    // Static outer ring and crosshairs
+    display.drawCircle(cx, cy, maxR, SSD1306_WHITE);
+    display.drawCircle(cx, cy, maxR / 2, SSD1306_WHITE);
+    display.drawLine(cx - maxR, cy, cx + maxR, cy, SSD1306_WHITE);
+    display.drawLine(cx, cy - maxR, cx, cy + maxR, SSD1306_WHITE);
+
+    // Expanding pulse wave
+    int pulseR = (frame * 2) % maxR;
+    if (pulseR > 2) {
+      display.drawCircle(cx, cy, pulseR, SSD1306_WHITE);
+    }
+
+    // Rotating radar sweep beam
+    float angle = (frame * 12) * 3.14159 / 180.0;
+    int x2 = cx + cos(angle) * maxR;
+    int y2 = cy + sin(angle) * maxR;
+    display.drawLine(cx, cy, x2, y2, SSD1306_WHITE);
+
+    // Animated "Search." -> "Search.." -> "Search..."
+    display.setCursor(58, 20);
+    display.print("Search");
+    int dots = ((frame / 6) % 3) + 1;
+    for (int d = 0; d < dots; d++) {
+      display.print(".");
+    }
+
+    display.setCursor(58, 34);
+    display.println("No deals yet");
+
+    // Countdown timer to next server poll
+    unsigned long remainingSec = (durationMs - (millis() - start)) / 1000;
+    display.setCursor(58, 48);
+    display.print("Next: ");
+    display.print(remainingSec);
+    display.print("s");
+
+    display.display();
+    frame++;
+    delay(60); // ~16 FPS smooth animation
+  }
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -129,9 +191,6 @@ void loop() {
     }
   }
 
-  display.clearDisplay();
-  display.setCursor(0, 0);
-
   if (httpCode == 200) {
     String payload = http.getString();
     JsonDocument doc;
@@ -144,6 +203,9 @@ void loop() {
         const char* title = doc["title"] | "No title";
         const char* id = doc["id"] | "-";
 
+        display.clearDisplay();
+        display.setCursor(0, 0);
+
         // Display price in large font
         display.setTextSize(2);
         display.print(price);
@@ -155,17 +217,27 @@ void loop() {
         display.println(title);
         display.print("ID: ");
         display.println(id);
+        display.display();
+
+        http.end();
+        delay(30000); // Keep deal visible for 30 seconds before next poll
+        return;
       } else {
-        display.setTextSize(1);
-        display.println("Avito Radar:");
-        display.println();
-        display.println("No new ads found");
+        http.end();
+        // Play radar sweep animation for 30 seconds while waiting for deals
+        playRadarIdleAnimation(30000);
+        return;
       }
     } else {
+      display.clearDisplay();
+      display.setCursor(0, 0);
       display.setTextSize(1);
       display.println("JSON parse error!");
+      display.display();
     }
   } else {
+    display.clearDisplay();
+    display.setCursor(0, 0);
     display.setTextSize(1);
     display.println("Server offline!");
     display.print("HTTP code: ");
@@ -173,11 +245,9 @@ void loop() {
     display.print("Last IP: ");
     display.println(serverIP);
     display.println("Check Firewall/PC");
+    display.display();
   }
 
-  display.display();
   http.end();
-
-  // Poll the server every 30 seconds
   delay(30000);
 }
