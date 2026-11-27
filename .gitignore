@@ -3,3 +3,5 @@ chrome-profile/
 ignore.txt
 
 config.json
+
+*.exe~
