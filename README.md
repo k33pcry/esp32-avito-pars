@@ -2,28 +2,30 @@
 
 A desktop IoT monitor for tracking fresh deals on Avito, built with **ESP32**, an **SSD1306** OLED display, and a **Go** backend parser.
 
-The system continuously monitors new listings matching your target models and budget, filters out irrelevant items (other cities, broken hardware, blacklisted IDs), and displays the price, title, and listing ID right on your desk.
+The system continuously monitors new listings matching your target models and budget, filters out irrelevant items (other cities, broken hardware, blacklisted IDs, outdated posts), and displays the price, title, and listing ID right on your desk.
 
 ---
 
 ## 🏗 Architecture
 
 ``text
-[ Avito (Fresh Listings) ]
-        │  Browser automation via Chromium (go-rod)
+[ Avito (Fresh Category Feed) ]
+        │  Stealth Chromium automation (go-rod + human behavior simulation)
         ▼
-[ Local PC Server (Go + Fiber v3) ] ──► Filters by city, price, stop-words & ignore.txt
+[ Local PC Server (Go + Fiber v3) ] ──► Matches models, per-model max price, date & ignore.txt
         │  REST API (:8080) + UDP Auto-Discovery (:8888)
         ▼
-[ ESP32 over Wi-Fi ] ──► Displays price, transliterated title & ID on SSD1306 OLED
+[ ESP32 over Wi-Fi ] ──► Displays deal details or animated radar sweep on SSD1306 OLED
 ``
 
 ### Key Features:
-* **Fresh-First Sniper Mode (`s=104`):** Tracks only the newest listings as soon as they appear.
-* **Flexible Configuration (`config.json`):** Supports multiple search queries with individual maximum price limits per model, custom city/category paths, and stop-words filtering.
+* **Single-Feed Category Scraping:** Scans the newest category feed (`s=104&localPriority=1`) in a single page load and matches titles against all target models locally—minimizing request frequency and avoiding IP blocks.
+* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, linear mouse movements, variable-speed scrolling, natural page reloads, and automatic backoff with captcha detection.
+* **Today-Only Filter:** Triggers strictly on fresh listings posted today.
+* **Flexible Configuration (`config.json`):** Supports unlimited target models with individual maximum price ceilings, custom category slugs, and stop-words filtering (reloaded dynamically every cycle).
 * **Dynamic Blacklist (`ignore.txt`):** Ignore unwanted listing IDs without restarting the server (edit the file directly or call `GET /ignore?id=...`).
 * **UDP Auto-Discovery:** ESP32 automatically detects your PC's local IP address on the network, even if your router reassigns it via DHCP.
-* **Auto Process Cleanup:** Automatically terminates lingering parser browser instances on startup without closing your personal Chrome windows.
+* **Animated OLED UI:** Displays a live sweeping radar animation with a countdown timer while scanning, switching to a high-contrast price and title card when a deal is found.
 
 ---
 
@@ -65,11 +67,11 @@ The system continuously monitors new listings matching your target models and bu
 }
 ``
 
-* **"city"**: City slug or full category path from the Avito URL (e.g., "saratov" for whole city search or "saratov/telefony" for a specific category).
-* **"city_slug"**: Prefix used to strictly verify that the listing belongs to your city (e.g., "/saratov/"). Prevents cross-region delivery ads from slipping through.
+* **"city"**: City slug or full category path from the Avito URL.
+* **"city_slug"**: Prefix used to strictly verify that the listing belongs to your city (e.g., "/moskva/"). Prevents cross-region delivery ads from slipping through.
 * **"min_price"**: Global minimum price threshold (in RUB) to filter out empty boxes, cables, or broken parts.
-* **"stop_words"**: Case-insensitive list of forbidden substrings. If any word appears in the title or snippet description, the listing is skipped.
-* **"targets"**: List of search queries ("query"), each with its own maximum price ceiling ("max_price").
+* **"stop_words"**: Case-insensitive list of forbidden substrings checked against both title and snippet description.
+* **"targets"**: List of models ("query"), each with its own maximum price ceiling ("max_price"). Longer model names take priority automatically (e.g., "rtx 3070 ti" overrides "rtx 3070").
 
 ---
 
