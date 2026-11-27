@@ -390,7 +390,7 @@ func startParserLoop() {
 
             // Automatically clear the deal from the ESP32 display after 30 seconds
             shownID := bestAd.ID
-            time.AfterFunc(30*time.Second, func() {
+            time.AfterFunc(75*time.Second, func() {
                 mu.Lock()
                 if latestAd.ID == shownID {
                     latestAd = AdResponse{Found: false}
@@ -456,5 +456,6 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
 
 
