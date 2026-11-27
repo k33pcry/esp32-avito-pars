@@ -470,8 +470,8 @@ func startParserLoop() {
                 candidates = candidates[:5]
             }
 
-            if candidates.el != nil {
-                _ = candidates.el.Timeout(3 * time.Second).Hover()
+            if candidates[0].el != nil {
+                _ = candidates[0].el.Timeout(3 * time.Second).Hover()
                 randomSleepMs(400, 900)
             }
 
@@ -562,3 +562,4 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
