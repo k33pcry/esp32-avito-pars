@@ -1,0 +1,21 @@
+﻿{
+  "city": "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
+  "city_slug": "/moskva/",
+  "min_price": 10000,
+  "stop_words": [
+    "нерабоч",
+    "на запчасти",
+    "артефакт",
+    "коробка",
+    "куплю",
+    "выкуп",
+    "не включается",
+    "ремонт",
+    "донор"
+  ],
+  "targets": [
+    { "query": "rx 6600", "max_price": 16000 },
+    { "query": "rtx 3060", "max_price": 20000 },
+    { "query": "rtx 4060", "max_price": 25000 }
+  ]
+}
