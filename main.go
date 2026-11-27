@@ -383,6 +383,23 @@ func startParserLoop() {
             mu.Lock()
             latestAd = bestAd
             mu.Unlock()
+
+            // Save ID to ignore.txt so the same listing is not shown repeatedly on future cycles
+            if f, err := os.OpenFile("ignore.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
+                f.WriteString("\n" + bestAd.ID)
+                f.Close()
+            }
+
+            // Automatically clear the deal from the ESP32 display after 30 seconds
+            shownID := bestAd.ID
+            time.AfterFunc(30*time.Second, func() {
+                mu.Lock()
+                if latestAd.ID == shownID {
+                    latestAd = AdResponse{Found: false}
+                }
+                mu.Unlock()
+            })
+
             fmt.Printf("==> BEST TODAY'S DEAL: %s | %d RUB (Save %d RUB) | ID: %s\n", bestAd.Title, bestAd.Price, bestSavings, bestAd.ID)
         } else if err == nil && len(items) > 0 {
             mu.Lock()
@@ -439,3 +456,4 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
