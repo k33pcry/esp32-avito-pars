@@ -7,6 +7,7 @@ import (
     "net"
     "os"
     "os/exec"
+	"path/filepath"
     "regexp"
     "strconv"
     "strings"
@@ -196,15 +197,7 @@ func simulateHumanBehavior(page *rod.Page) {
 func startParserLoop() {
     killOldParserChrome()
 
-    l := launcher.New().
-        Leakless(false).
-        Headless(false).
-        UserDataDir("chrome-profile").
-        Set("disable-blink-features", "AutomationControlled")
-
-
-
-    u := l.MustLaunch()
+    profileDir, _ := filepath.Abs("chrome-profile"); u := launcher.New().Leakless(false).Headless(false).NoSandbox(true).UserDataDir(profileDir).MustLaunch()
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
@@ -400,4 +393,9 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
+
+
+
+
 
