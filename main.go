@@ -91,8 +91,8 @@ func killOldParserChrome() {
 
 func loadConfig() Config {
     cfg := Config{
-        City:      "saratov/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
-        CitySlug:  "/saratov/",
+        City:      "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
+        CitySlug:  "/moskva/",
         MinPrice:  12000,
         StopWords: []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
         Targets: []SearchTarget{
@@ -390,6 +390,7 @@ func transliterate(s string) string {
     }
     return out.String()
 }
+
 
 
 
