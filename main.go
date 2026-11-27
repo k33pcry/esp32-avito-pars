@@ -1,6 +1,7 @@
 ﻿package main
 
 import (
+    "database/sql"
     "encoding/json"
     "fmt"
     "math/rand"
@@ -16,6 +17,7 @@ import (
     "github.com/go-rod/rod"
     "github.com/go-rod/rod/lib/launcher"
     "github.com/gofiber/fiber/v3"
+    _ "modernc.org/sqlite"
 )
 
 const BASE_SITE = "https://www.avito.ru"
@@ -40,12 +42,68 @@ type AdResponse struct {
     Title string `json:"title"`
 }
 
+type DealRecord struct {
+    ID        int    `json:"id"`
+    ListingID string `json:"listing_id"`
+    Title     string `json:"title"`
+    Model     string `json:"model"`
+    Price     int    `json:"price"`
+    MaxPrice  int    `json:"max_price"`
+    Savings   int    `json:"savings"`
+    URL       string `json:"url"`
+    FoundAt   string `json:"found_at"`
+}
+
 var (
     latestAd AdResponse
     mu       sync.RWMutex
+    db       *sql.DB
 )
 
+func initDB() {
+    var err error
+    db, err = sql.Open("sqlite", "deals.db")
+    if err != nil {
+        fmt.Println("Failed to open SQLite database:", err)
+        return
+    }
+
+    schema := `
+    CREATE TABLE IF NOT EXISTS deals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id TEXT UNIQUE,
+        title TEXT,
+        model TEXT,
+        price INTEGER,
+        max_price INTEGER,
+        savings INTEGER,
+        url TEXT,
+        found_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );`
+    if _, err := db.Exec(schema); err != nil {
+        fmt.Println("Failed to initialize SQLite schema:", err)
+    }
+}
+
+func saveDealToDB(listingID, title, model string, price, maxPrice, savings int, adURL string) {
+    if db == nil {
+        return
+    }
+    _, err := db.Exec(
+        `INSERT OR IGNORE INTO deals (listing_id, title, model, price, max_price, savings, url, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        listingID, title, model, price, maxPrice, savings, adURL, time.Now().Format("2006-01-02 15:04:05"),
+    )
+    if err != nil {
+        fmt.Println("SQLite insert error:", err)
+    }
+}
+
 func main() {
+    initDB()
+    if db != nil {
+        defer db.Close()
+    }
+
     go startUDPDiscovery()
     go startParserLoop()
 
@@ -56,6 +114,27 @@ func main() {
         mu.RLock()
         defer mu.RUnlock()
         return c.JSON(latestAd)
+    })
+
+    // View saved deals history from SQLite ordered by highest savings
+    app.Get("/deals", func(c fiber.Ctx) error {
+        if db == nil {
+            return c.Status(500).SendString("Database not initialized")
+        }
+        rows, err := db.Query("SELECT id, listing_id, title, model, price, max_price, savings, url, found_at FROM deals ORDER BY savings DESC, id DESC LIMIT 100")
+        if err != nil {
+            return c.Status(500).SendString(err.Error())
+        }
+        defer rows.Close()
+
+        var records []DealRecord
+        for rows.Next() {
+            var r DealRecord
+            if err := rows.Scan(&r.ID, &r.ListingID, &r.Title, &r.Model, &r.Price, &r.MaxPrice, &r.Savings, &r.URL, &r.FoundAt); err == nil {
+                records = append(records, r)
+            }
+        }
+        return c.JSON(records)
     })
 
     // Add listing ID to blacklist and immediately clear it from the ESP32 display
@@ -79,11 +158,10 @@ func main() {
         return c.SendString("ID " + id + " added to ignore.txt")
     })
 
-    fmt.Println("Server started on port 8080...")
+    fmt.Println("Server started on port 8080 (SQLite logging enabled)...")
     app.Listen(":8080")
 }
 
-// Terminate lingering parser Chrome processes
 func killOldParserChrome() {
     fmt.Println("Cleaning up lingering parser browser processes...")
     cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -110,7 +188,6 @@ func loadConfig() Config {
     return cfg
 }
 
-// UDP broadcast listener for automatic server IP discovery by ESP32
 func startUDPDiscovery() {
     addr, err := net.ResolveUDPAddr("udp", ":8888")
     if err != nil {
@@ -148,7 +225,6 @@ func isPostedToday(dateText string) bool {
         strings.Contains(lower, "час") ||
         strings.Contains(lower, "только что")
 }
-// Match model using word boundaries so "rx 6600" never falsely matches laptop "rx 6600m"
 func matchTarget(text string, targets []SearchTarget) (SearchTarget, bool) {
     lowerText := strings.ToLower(text)
     var bestMatch SearchTarget
@@ -159,7 +235,6 @@ func matchTarget(text string, targets []SearchTarget) (SearchTarget, bool) {
         if q == "" {
             continue
         }
-        // Allow optional whitespace between words (e.g., "rx 6600 xt" matches "rx 6600xt")
         parts := strings.Fields(q)
         for i, p := range parts {
             parts[i] = regexp.QuoteMeta(p)
@@ -186,7 +261,6 @@ func randomSleepMs(minMs, maxMs int) {
     time.Sleep(time.Duration(ms) * time.Millisecond)
 }
 
-// Scroll down gradually until yesterday's listings appear (max 6 scroll bursts) to capture all today's deals
 func scrollThroughTodayItems(page *rod.Page) {
     moves := 2 + rand.Intn(2)
     for i := 0; i < moves; i++ {
@@ -201,10 +275,9 @@ func scrollThroughTodayItems(page *rod.Page) {
         page.Mouse.Scroll(0, scrollDown, 6+rand.Intn(4))
         randomSleepMs(900, 1600)
 
-        // Stop scrolling once we reach yesterday's or older posts
         dates, err := page.Elements(`[data-marker="item-date"]`)
         if err == nil && len(dates) > 0 {
-            lastDate := dates[len(dates)-1].MustText()
+            lastDate, _ := dates[len(dates)-1].Text()
             if !isPostedToday(lastDate) {
                 break
             }
@@ -229,7 +302,6 @@ func startParserLoop() {
     browser := rod.New().ControlURL(u).MustConnect()
     defer browser.MustClose()
 
-    // Hide navigator.webdriver without injecting noisy DOM scripts
     page := browser.MustPage("")
     page.MustEvalOnNewDocument(`Object.defineProperty(navigator, 'webdriver', {get: () => undefined})`)
 
@@ -261,7 +333,6 @@ func startParserLoop() {
 
         randomSleep(6, 10)
 
-        // Check for IP block / Captcha
         html, err := page.HTML()
         if err == nil {
             lowerHTML := strings.ToLower(html)
@@ -281,14 +352,22 @@ func startParserLoop() {
 
         scrollThroughTodayItems(page)
 
-        var bestAd AdResponse
-        bestSavings := -1
-        var bestItemEl *rod.Element
+        type dealCandidate struct {
+            ad       AdResponse
+            rawTitle string
+            model    string
+            maxPrice int
+            savings  int
+            url      string
+            el       *rod.Element
+        }
+        var candidates []dealCandidate
 
         items, err := page.Elements(`[data-marker="item"]`)
 
         if err == nil {
-            for _, item := range items {
+            for _, rawItem := range items {
+                item := rawItem.Timeout(3 * time.Second)
                 idPtr, err := item.Attribute("data-item-id")
                 if err != nil || idPtr == nil {
                     continue
@@ -301,18 +380,21 @@ func startParserLoop() {
 
                 dateEl, err := item.Element(`[data-marker="item-date"]`)
                 if err == nil {
-                    if !isPostedToday(dateEl.MustText()) {
+                    dt, _ := dateEl.Text()
+                    if !isPostedToday(dt) {
                         continue
                     }
                 }
 
+                fullURL := ""
                 linkEl, err := item.Element(`a[itemprop="url"]`)
                 if err == nil {
                     hrefPtr, _ := linkEl.Attribute("href")
-                    if hrefPtr != nil && cfg.CitySlug != "" {
-                        if !strings.HasPrefix(*hrefPtr, cfg.CitySlug) {
+                    if hrefPtr != nil {
+                        if cfg.CitySlug != "" && !strings.HasPrefix(*hrefPtr, cfg.CitySlug) {
                             continue
                         }
+                        fullURL = BASE_SITE + *hrefPtr
                     }
                 }
 
@@ -320,7 +402,7 @@ func startParserLoop() {
                 if err != nil {
                     continue
                 }
-                title := titleEl.MustText()
+                title, _ := titleEl.Text()
                 if containsStopWord(title, cfg.StopWords) {
                     continue
                 }
@@ -328,13 +410,12 @@ func startParserLoop() {
                 descText := ""
                 descEl, err := item.Element(`[itemprop="description"]`)
                 if err == nil {
-                    descText = descEl.MustText()
+                    descText, _ = descEl.Text()
                     if containsStopWord(descText, cfg.StopWords) {
                         continue
                     }
                 }
 
-                // Match model in title first, fallback to snippet description if title is generic
                 target, ok := matchTarget(title, cfg.Targets)
                 if !ok && descText != "" {
                     target, ok = matchTarget(descText, cfg.Targets)
@@ -354,51 +435,76 @@ func startParserLoop() {
                     continue
                 }
 
-                // Calculate discount relative to max_price ceiling and pick the best deal on page
                 savings := 0
                 if target.MaxPrice > 0 {
                     savings = target.MaxPrice - price
                 }
 
-                if !bestAd.Found || savings > bestSavings {
-                    bestSavings = savings
-                    bestItemEl = item
-                    bestAd = AdResponse{
+                candidates = append(candidates, dealCandidate{
+                    ad: AdResponse{
                         Found: true,
                         ID:    id,
                         Price: price,
                         Title: transliterate(title),
-                    }
-                }
+                    },
+                    rawTitle: title,
+                    model:    target.Query,
+                    maxPrice: target.MaxPrice,
+                    savings:  savings,
+                    url:      fullURL,
+                    el:       rawItem,
+                })
             }
         }
 
-        if bestAd.Found {
-            if bestItemEl != nil {
-                bestItemEl.Hover()
+        if len(candidates) > 0 {
+            for i := 0; i < len(candidates); i++ {
+                for j := i + 1; j < len(candidates); j++ {
+                    if candidates[j].savings > candidates[i].savings {
+                        candidates[i], candidates[j] = candidates[j], candidates[i]
+                    }
+                }
+            }
+
+            if len(candidates) > 5 {
+                candidates = candidates[:5]
+            }
+
+            if candidates.el != nil {
+                _ = candidates.el.Timeout(3 * time.Second).Hover()
                 randomSleepMs(400, 900)
             }
-            mu.Lock()
-            latestAd = bestAd
-            mu.Unlock()
 
-            // Save ID to ignore.txt so the same listing is not shown repeatedly on future cycles
             if f, err := os.OpenFile("ignore.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
-                f.WriteString("\n" + bestAd.ID)
+                for _, cand := range candidates {
+                    f.WriteString("\n" + cand.ad.ID)
+                }
                 f.Close()
             }
 
-            // Automatically clear the deal from the ESP32 display after 30 seconds
-            shownID := bestAd.ID
-            time.AfterFunc(75*time.Second, func() {
+            for idx, cand := range candidates {
+                saveDealToDB(cand.ad.ID, cand.rawTitle, cand.model, cand.ad.Price, cand.maxPrice, cand.savings, cand.url)
+                fmt.Printf("==> DEAL #%d/%d: %s | %d RUB (Save %d RUB) | ID: %s\n", idx+1, len(candidates), cand.ad.Title, cand.ad.Price, cand.savings, cand.ad.ID)
+            }
+
+            topDeals := make([]AdResponse, len(candidates))
+            for i, cand := range candidates {
+                topDeals[i] = cand.ad
+            }
+
+            go func(deals []AdResponse) {
+                for _, deal := range deals {
+                    mu.Lock()
+                    latestAd = deal
+                    mu.Unlock()
+                    time.Sleep(30 * time.Second)
+                }
                 mu.Lock()
-                if latestAd.ID == shownID {
+                if latestAd.ID == deals[len(deals)-1].ID {
                     latestAd = AdResponse{Found: false}
                 }
                 mu.Unlock()
-            })
-
-            fmt.Printf("==> BEST TODAY'S DEAL: %s | %d RUB (Save %d RUB) | ID: %s\n", bestAd.Title, bestAd.Price, bestSavings, bestAd.ID)
+            }(topDeals)
         } else if err == nil && len(items) > 0 {
             mu.Lock()
             latestAd = AdResponse{Found: false}
@@ -456,8 +562,3 @@ func transliterate(s string) string {
     }
     return out.String()
 }
-
-
-
-
-

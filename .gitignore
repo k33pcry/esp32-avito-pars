@@ -5,3 +5,5 @@ ignore.txt
 config.json
 
 *.exe~
+
+deals.db
