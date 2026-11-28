@@ -53,8 +53,8 @@ The system continuously monitors new listings matching your target models and bu
   "city": "rossiya/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
   "city_slug": "",
   "min_price": 10000,
-  "cycle_wait_min_sec": 45,
-  "cycle_wait_max_sec": 75,
+  "cycle_wait_min_sec": 90,
+  "cycle_wait_max_sec": 180,
   "block_cooldown_min_sec": 600,
   "block_cooldown_max_sec": 1800,
   "max_pages": 2,
@@ -77,7 +77,7 @@ The system continuously monitors new listings matching your target models and bu
 * **"city"**: Full category path. `"rossiya/..."` — all Russia (default).
 * **"city_slug"**: Optional city prefix filter, e.g. `"/saratov/"`. Leave `""` to search all Russia with no geographic filter.
 * **"cities"** (optional): List of `{path, slug}` feeds to restrict search to specific cities. Empty/absent = all Russia. With several entries, one city is scanned per cycle (round-robin); `"scan_all_cities": true` scans all of them in one cycle (more requests, higher ban risk).
-* **"cycle_wait_min_sec" / "cycle_wait_max_sec"**: Random pause between cycles (default 45–75 s). `"long_break_every"` enables an extra break, `0` = disabled.
+* **"cycle_wait_min_sec" / "cycle_wait_max_sec"**: Random pause between cycles (default 90–180 s; doubled after the first, two-page cycle). Raising this is the main lever if Avito starts showing "Проблема с IP". `"long_break_every"` enables an extra break, `0` = disabled.
 * **"block_cooldown_min_sec" / "block_cooldown_max_sec"**: Random pause after an Avito IP block (default 600–1800 s). Consecutive blocks multiply this pause by 2, 4, then 8 (capped at 2 h); three clean cycles reset the multiplier.
 * **"max_pages"**: How many feed pages (`&p=2`, `&p=3`, …) to walk while listings are still from today.
 * **"display_slot_sec"**: How long each deal stays on the OLED (minimum 30 s — ESP32 polls every 30 s). A deal expires automatically, so a missed poll cannot show stale data.

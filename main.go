@@ -43,6 +43,8 @@ type Config struct {
 	City                string         `json:"city"`
 	CitySlug            string         `json:"city_slug"`
 	MinPrice            int            `json:"min_price"`
+	CycleWaitMinSec     int            `json:"cycle_wait_min_sec"`
+	CycleWaitMaxSec     int            `json:"cycle_wait_max_sec"`
 	OnlyPrivate         *bool          `json:"only_private"`
 	StopWords           []string       `json:"stop_words"`
 	Targets             []SearchTarget `json:"targets"`
@@ -266,6 +268,8 @@ func loadConfig() Config {
 		City:                "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
 		CitySlug:            "/moskva/",
 		MinPrice:            12000,
+		CycleWaitMinSec:     90,
+		CycleWaitMaxSec:     180,
 		BlockCooldownMinSec: 600,
 		BlockCooldownMaxSec: 1800,
 		StopWords:           []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
@@ -628,6 +632,7 @@ func startParserLoop() {
 
 	page := browser.MustPage("")
 	page.MustEvalOnNewDocument(`Object.defineProperty(navigator, 'webdriver', {get: () => undefined})`)
+	page.MustSetExtraHeaders("Referer", BASE_SITE+"/")
 
 	page.MustNavigate(BASE_SITE)
 	randomSleep(4, 7)
@@ -701,7 +706,7 @@ func startParserLoop() {
 
 		if cycleCount == 1 {
 			fmt.Println("First cycle: scanning page 2 as well (50 positions per page)...")
-			randomSleep(2, 4)
+			randomSleep(10, 18)
 			if err2 := page.Timeout(15 * time.Second).Navigate(feedURL + "&p=2"); err2 == nil {
 				randomSleep(4, 7)
 
@@ -791,7 +796,26 @@ func startParserLoop() {
 			cleanDiskCache(page)
 			randomSleep(120, 180)
 		} else {
-			waitSec := 55 + rand.Intn(31) + rand.Intn(31)
+			waitMin := cfg.CycleWaitMinSec
+			if waitMin <= 0 {
+				waitMin = 90
+			}
+			waitMax := cfg.CycleWaitMaxSec
+			if waitMax < waitMin {
+				waitMax = waitMin
+			}
+			// The first cycle scans two pages, so give Avito a longer breather.
+			if cycleCount == 1 {
+				waitMin *= 2
+				waitMax *= 2
+				if waitMax > 600 {
+					waitMax = 600
+				}
+				if waitMin > waitMax {
+					waitMin = waitMax
+				}
+			}
+			waitSec := waitMin + rand.Intn(waitMax-waitMin+1)
 			fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
 			time.Sleep(time.Duration(waitSec) * time.Second)
 		}
