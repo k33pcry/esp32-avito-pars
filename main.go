@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +24,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const BASE_SITE = "https://www.avito.ru"
+const (
+	BASE_SITE        = "https://www.avito.ru"
+	maxItemsPerPage  = 50
+	maxDealsPerCycle = 10
+)
 
 type SearchTarget struct {
 	Query    string `json:"query"`
@@ -68,14 +73,16 @@ type dealCandidate struct {
 	model    string
 	maxPrice int
 	savings  int
+	discount float64
 	url      string
 	el       *rod.Element
 }
 
 var (
-	latestAd AdResponse
-	mu       sync.RWMutex
-	db       *sql.DB
+	latestAd     AdResponse
+	adGeneration uint64
+	mu           sync.RWMutex
+	db           *sql.DB
 )
 
 func initDB() {
@@ -172,6 +179,7 @@ func main() {
 		}
 
 		mu.Lock()
+		adGeneration++
 		if latestAd.ID == id {
 			latestAd = AdResponse{Found: false}
 		}
@@ -501,7 +509,10 @@ func collectCandidatesFromPage(page *rod.Page, cfg Config, ignored map[string]bo
 		return found
 	}
 
-	for _, rawItem := range items {
+	for idx, rawItem := range items {
+		if idx >= maxItemsPerPage {
+			break
+		}
 		item := rawItem.Timeout(3 * time.Second)
 		idPtr, err := item.Attribute("data-item-id")
 		if err != nil || idPtr == nil {
@@ -565,8 +576,10 @@ func collectCandidatesFromPage(page *rod.Page, cfg Config, ignored map[string]bo
 		}
 
 		savings := 0
+		discount := 0.0
 		if target.MaxPrice > 0 {
 			savings = target.MaxPrice - price
+			discount = float64(savings) / float64(target.MaxPrice)
 		}
 
 		var elRef *rod.Element
@@ -585,6 +598,7 @@ func collectCandidatesFromPage(page *rod.Page, cfg Config, ignored map[string]bo
 			model:    target.Query,
 			maxPrice: target.MaxPrice,
 			savings:  savings,
+			discount: discount,
 			url:      fullURL,
 			el:       elRef,
 		})
@@ -664,15 +678,8 @@ func startParserLoop() {
 		scrollThroughTodayItems(page)
 		candidates := collectCandidatesFromPage(page, cfg, ignored, true)
 
-		hasMoreToday := false
-		if dates, dErr := page.Elements(`[data-marker="item-date"]`); dErr == nil && len(dates) > 0 {
-			if lastDt, tErr := dates[len(dates)-1].Text(); tErr == nil && isPostedToday(lastDt) {
-				hasMoreToday = true
-			}
-		}
-
-		if hasMoreToday && cycleCount == 1 {
-			fmt.Println("Page 1 is full of today's listings — scanning page 2...")
+		if cycleCount == 1 {
+			fmt.Println("First cycle: scanning page 2 as well (50 positions per page)...")
 			randomSleep(2, 4)
 			if err2 := page.Timeout(15 * time.Second).Navigate(feedURL + "&p=2"); err2 == nil {
 				randomSleep(4, 7)
@@ -684,17 +691,18 @@ func startParserLoop() {
 		}
 
 		if len(candidates) > 0 {
-			for i := 0; i < len(candidates); i++ {
-				for j := i + 1; j < len(candidates); j++ {
-					if candidates[j].savings > candidates[i].savings {
-						candidates[i], candidates[j] = candidates[j], candidates[i]
-					}
+			sort.SliceStable(candidates, func(i, j int) bool {
+				if candidates[i].discount == candidates[j].discount {
+					return candidates[i].savings > candidates[j].savings
 				}
-			}
+				return candidates[i].discount > candidates[j].discount
+			})
 
-			if len(candidates) > 5 {
-				candidates = candidates[:5]
+			total := len(candidates)
+			if total > maxDealsPerCycle {
+				candidates = candidates[:maxDealsPerCycle]
 			}
+			fmt.Printf("Found %d deals, showing top %d by discount...\n", total, len(candidates))
 
 			firstEl := candidates[int(0)].el
 			if firstEl != nil {
@@ -712,7 +720,8 @@ func startParserLoop() {
 			for idx, cand := range candidates {
 				saveDealToDB(cand.ad.ID, cand.rawTitle, cand.model, cand.ad.Price, cand.maxPrice, cand.savings, cand.url)
 				sendTelegramDeal(cfg, cand.ad.Price, cand.ad.Title, cand.ad.ID, cand.savings)
-				fmt.Printf("==> DEAL #%d/%d: %s | %d RUB (Save %d RUB) | ID: %s\n", idx+1, len(candidates), cand.ad.Title, cand.ad.Price, cand.savings, cand.ad.ID)
+				fmt.Printf("==> DEAL #%d/%d: %s | %d RUB (-%.0f%% / %d RUB) | ID: %s\n",
+					idx+1, len(candidates), cand.ad.Title, cand.ad.Price, cand.discount*100, cand.savings, cand.ad.ID)
 			}
 
 			topDeals := make([]AdResponse, len(candidates))
@@ -720,21 +729,31 @@ func startParserLoop() {
 				topDeals[i] = cand.ad
 			}
 
-			go func(deals []AdResponse) {
+			mu.Lock()
+			adGeneration++
+			gen := adGeneration
+			mu.Unlock()
+
+			go func(deals []AdResponse, gen uint64) {
 				for _, deal := range deals {
 					mu.Lock()
+					if gen != adGeneration {
+						mu.Unlock()
+						return
+					}
 					latestAd = deal
 					mu.Unlock()
 					time.Sleep(30 * time.Second)
 				}
 				mu.Lock()
-				if latestAd.ID == deals[len(deals)-1].ID {
+				if gen == adGeneration && latestAd.ID == deals[len(deals)-1].ID {
 					latestAd = AdResponse{Found: false}
 				}
 				mu.Unlock()
-			}(topDeals)
+			}(topDeals, gen)
 		} else {
 			mu.Lock()
+			adGeneration++
 			latestAd = AdResponse{Found: false}
 			mu.Unlock()
 			fmt.Println("No matching listings posted today in feed.")
