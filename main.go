@@ -215,6 +215,46 @@ func cleanDiskCache(page *rod.Page) {
 	fmt.Println("Runtime cache and old deals cleaned (browser profile kept).")
 }
 
+func isIPBlockHTML(html string) bool {
+	lower := strings.ToLower(html)
+	return strings.Contains(lower, "доступ ограничен") || strings.Contains(lower, "проблема с ip")
+}
+
+func handleIPBlock(cfg Config) {
+	blockCount++
+	cleanCycles = 0
+
+	minSec := cfg.BlockCooldownMinSec
+	if minSec <= 0 {
+		minSec = 600
+	}
+	if minSec > 7200 {
+		minSec = 7200
+	}
+	maxSec := cfg.BlockCooldownMaxSec
+	if maxSec < minSec {
+		maxSec = minSec
+	}
+	if maxSec > 7200 {
+		maxSec = 7200
+	}
+
+	shift := blockCount - 1
+	if shift > 3 {
+		shift = 3
+	}
+	waitSec := (minSec + rand.Intn(maxSec-minSec+1)) * (1 << uint(shift))
+	if waitSec > 7200 {
+		waitSec = 7200
+	}
+
+	blockedUntil = time.Now().Add(time.Duration(waitSec) * time.Second)
+	fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
+		blockCount, time.Duration(waitSec)*time.Second)
+	sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
+	time.Sleep(time.Duration(waitSec) * time.Second)
+}
+
 func killOldParserChrome() error {
 	fmt.Println("Cleaning up lingering parser browser processes...")
 	script := `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -match 'avito-profile|chrome-profile' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800; @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -match 'avito-profile|chrome-profile' }).Count`
@@ -268,8 +308,8 @@ func loadConfig() Config {
 		City:                "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
 		CitySlug:            "/moskva/",
 		MinPrice:            12000,
-		CycleWaitMinSec:     90,
-		CycleWaitMaxSec:     180,
+		CycleWaitMinSec:     180,
+		CycleWaitMaxSec:     300,
 		BlockCooldownMinSec: 600,
 		BlockCooldownMaxSec: 1800,
 		StopWords:           []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
@@ -657,48 +697,15 @@ func startParserLoop() {
 			randomSleep(3, 5)
 			_ = page.Timeout(15 * time.Second).Navigate(feedURL)
 		} else {
-			_ = page.Timeout(15 * time.Second).Reload()
+			_ = page.Timeout(15 * time.Second).Navigate(feedURL)
 		}
 
 		randomSleep(5, 8)
 
 		html, err := page.HTML()
-		if err == nil {
-			lowerHTML := strings.ToLower(html)
-			if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
-				blockCount++
-				cleanCycles = 0
-
-				minSec := cfg.BlockCooldownMinSec
-				if minSec <= 0 {
-					minSec = 600
-				}
-				if minSec > 7200 {
-					minSec = 7200
-				}
-				maxSec := cfg.BlockCooldownMaxSec
-				if maxSec < minSec {
-					maxSec = minSec
-				}
-				if maxSec > 7200 {
-					maxSec = 7200
-				}
-				shift := blockCount - 1
-				if shift > 3 {
-					shift = 3
-				}
-				waitSec := (minSec + rand.Intn(maxSec-minSec+1)) * (1 << uint(shift))
-				if waitSec > 7200 {
-					waitSec = 7200
-				}
-
-				blockedUntil = time.Now().Add(time.Duration(waitSec) * time.Second)
-				fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
-					blockCount, time.Duration(waitSec)*time.Second)
-				sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
-				time.Sleep(time.Duration(waitSec) * time.Second)
-				continue
-			}
+		if err == nil && isIPBlockHTML(html) {
+			handleIPBlock(cfg)
+			continue
 		}
 
 		scrollThroughTodayItems(page)
@@ -706,9 +713,14 @@ func startParserLoop() {
 
 		if cycleCount == 1 {
 			fmt.Println("First cycle: scanning page 2 as well (50 positions per page)...")
-			randomSleep(10, 18)
+			randomSleep(25, 45)
 			if err2 := page.Timeout(15 * time.Second).Navigate(feedURL + "&p=2"); err2 == nil {
-				randomSleep(4, 7)
+				randomSleep(6, 10)
+				html2, err2 := page.HTML()
+				if err2 == nil && isIPBlockHTML(html2) {
+					handleIPBlock(cfg)
+					continue
+				}
 
 				scrollThroughTodayItems(page)
 				candidates = append(candidates, collectCandidatesFromPage(page, cfg, ignored, false)...)
