@@ -20,7 +20,7 @@ The system continuously monitors new listings matching your target models and bu
 
 ### Key Features:
 * **Category Feed Scraping:** Scans the newest all-Russia category feed (`s=104&localPriority=1`) page by page while listings are still from today, and matches titles against all target models locally. City restriction is optional and disabled by default.
-* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, variable-speed scrolling and a persistent browser session. Each cycle checks one feed page; on Avito's "Проблема с IP" screen the scan stops and rests for 2 minutes before retrying.
+* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, variable-speed scrolling and a persistent browser session. Each cycle checks two feed pages (50 positions each); on Avito's "Проблема с IP" screen the scan stops and rests for 2 minutes before retrying.
 * **Today-Only Filter:** Triggers strictly on listings posted today (calendar day, Saratov time UTC+4). `"24 часа назад"` is not treated as today.
 * **Flexible Configuration (`config.json`):** Supports unlimited target models with individual maximum price ceilings, custom category slugs, and stop-words filtering (reloaded dynamically every cycle).
 * **Dynamic Blacklist (`ignore.txt`):** Ignore unwanted listing IDs without restarting the server (edit the file directly or call `GET /ignore?id=...`).

@@ -670,6 +670,19 @@ func startParserLoop() {
 		scrollThroughTodayItems(page)
 		candidates := collectCandidatesFromPage(page, cfg, ignored, true)
 
+		fmt.Println("Scanning page 2 as well (50 positions per page)...")
+		randomSleep(3, 5)
+		if err2 := page.Timeout(15 * time.Second).Navigate(feedURL + "&p=2"); err2 == nil {
+			randomSleep(4, 7)
+			html2, err2 := page.HTML()
+			if err2 == nil && isIPBlockHTML(html2) {
+				handleIPBlock(cfg)
+				continue
+			}
+			scrollThroughTodayItems(page)
+			candidates = append(candidates, collectCandidatesFromPage(page, cfg, ignored, false)...)
+		}
+
 		if len(candidates) > 0 {
 			sort.SliceStable(candidates, func(i, j int) bool {
 				if candidates[i].discount == candidates[j].discount {
