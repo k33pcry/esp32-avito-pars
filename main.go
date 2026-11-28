@@ -308,8 +308,8 @@ func loadConfig() Config {
 		City:                "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
 		CitySlug:            "/moskva/",
 		MinPrice:            12000,
-		CycleWaitMinSec:     180,
-		CycleWaitMaxSec:     300,
+		CycleWaitMinSec:     90,
+		CycleWaitMaxSec:     180,
 		BlockCooldownMinSec: 600,
 		BlockCooldownMaxSec: 1800,
 		StopWords:           []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
@@ -815,17 +815,6 @@ func startParserLoop() {
 			waitMax := cfg.CycleWaitMaxSec
 			if waitMax < waitMin {
 				waitMax = waitMin
-			}
-			// The first cycle scans two pages, so give Avito a longer breather.
-			if cycleCount == 1 {
-				waitMin *= 2
-				waitMax *= 2
-				if waitMax > 600 {
-					waitMax = 600
-				}
-				if waitMin > waitMax {
-					waitMin = waitMax
-				}
 			}
 			waitSec := waitMin + rand.Intn(waitMax-waitMin+1)
 			fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
