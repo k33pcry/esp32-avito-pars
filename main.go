@@ -235,6 +235,20 @@ func killOldParserChrome() error {
 	return nil
 }
 
+func humanRefreshBrowser() error {
+	script := filepath.Join("tools", "human_refresh.ps1")
+	if _, err := os.Stat(script); err != nil {
+		return fmt.Errorf("refresh helper not found: %w", err)
+	}
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("human refresh failed: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	fmt.Println("Human-like browser refresh:", strings.TrimSpace(string(out)))
+	return nil
+}
+
 func prepareBrowserProfile() error {
 	if err := killOldParserChrome(); err != nil {
 		return err
@@ -662,8 +676,11 @@ func startParserLoop() {
 		if err == nil {
 			lowerHTML := strings.ToLower(html)
 			if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
-				fmt.Println("WARNING: IP block / Captcha detected! Solve captcha in browser to resume immediately...")
-				sendTelegramText(cfg, "⚠️ Avito Captcha detected! Solve it in browser to resume.", false)
+				fmt.Println("WARNING: IP block / Captcha detected! Moving mouse to browser refresh like a human...")
+				sendTelegramText(cfg, "⚠️ Avito Captcha detected! Trying human-like refresh.", false)
+				if err := humanRefreshBrowser(); err != nil {
+					fmt.Println("WARN: human refresh failed:", err)
+				}
 				for i := 0; i < 60; i++ {
 					time.Sleep(3 * time.Second)
 					checkItems, e := page.Elements(`[data-marker="item"]`)
