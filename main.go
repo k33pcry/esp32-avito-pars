@@ -100,6 +100,22 @@ type persistedBlockState struct {
 	CleanCycles      int   `json:"clean_cycles"`
 }
 
+func sleepWithCountdown(d time.Duration, label string) {
+	end := time.Now().Add(d)
+	for {
+		left := time.Until(end)
+		if left <= 0 {
+			return
+		}
+		fmt.Printf("%s: %s left...\n", label, left.Round(time.Second))
+		step := 120 * time.Second
+		if left < step {
+			step = left
+		}
+		time.Sleep(step)
+	}
+}
+
 func loadBlockState() {
 	data, err := os.ReadFile(blockStateFile)
 	if err != nil {
@@ -289,7 +305,7 @@ func handleIPBlock(cfg Config) {
 	fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
 		blockCount, time.Duration(waitSec)*time.Second)
 	sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
-	time.Sleep(time.Duration(waitSec) * time.Second)
+	sleepWithCountdown(time.Duration(waitSec)*time.Second, "IP block pause")
 }
 
 func killOldParserChrome() error {
@@ -693,8 +709,7 @@ func startParserLoop() {
 	}()
 	loadBlockState()
 	if wait := time.Until(blockedUntil); wait > 0 {
-		fmt.Printf("Cooling down after IP block before launching browser: %s left...\n", wait.Round(time.Second))
-		time.Sleep(wait)
+		sleepWithCountdown(wait, "Cooling down after IP block before launching browser")
 	}
 	if err := prepareBrowserProfile(); err != nil {
 		panic(err)
@@ -724,8 +739,7 @@ func startParserLoop() {
 	for {
 		cycleCount++
 		if wait := time.Until(blockedUntil); wait > 0 {
-			fmt.Printf("Cooling down after IP block: %s left...\n", wait.Round(time.Second))
-			time.Sleep(wait)
+			sleepWithCountdown(wait, "Cooling down after IP block")
 		}
 		cfg := loadConfig()
 		ignored := loadIgnoredIDs("ignore.txt")
