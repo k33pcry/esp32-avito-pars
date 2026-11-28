@@ -10,5 +10,6 @@ secrets.json
 *.exe~
 
 deals.db
+block_state.json
 search_audit_dump.html
 *.log

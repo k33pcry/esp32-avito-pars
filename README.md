@@ -78,7 +78,7 @@ The system continuously monitors new listings matching your target models and bu
 * **"city_slug"**: Optional city prefix filter, e.g. `"/saratov/"`. Leave `""` to search all Russia with no geographic filter.
 * **"cities"** (optional): List of `{path, slug}` feeds to restrict search to specific cities. Empty/absent = all Russia. With several entries, one city is scanned per cycle (round-robin); `"scan_all_cities": true` scans all of them in one cycle (more requests, higher ban risk).
 * **"cycle_wait_min_sec" / "cycle_wait_max_sec"**: Random pause between cycles (default 90–180 s). Raising it reduces the chance of "Проблема с IP" but slows the scan. `"long_break_every"` enables an extra break, `0` = disabled.
-* **"block_cooldown_min_sec" / "block_cooldown_max_sec"**: Random pause after an Avito IP block (default 600–1800 s). Consecutive blocks multiply this pause by 2, 4, then 8 (capped at 2 h); three clean cycles reset the multiplier.
+* **"block_cooldown_min_sec" / "block_cooldown_max_sec"**: Random pause after an Avito IP block (default 600–1800 s). Consecutive blocks multiply this pause by 2, 4, then 8 (capped at 2 h); three clean cycles reset the multiplier. The state is saved to `block_state.json` (gitignored), so restarting the app does not reset the cooldown — do not delete this file while Avito is blocking.
 * **"max_pages"**: How many feed pages (`&p=2`, `&p=3`, …) to walk while listings are still from today.
 * **"display_slot_sec"**: How long each deal stays on the OLED (minimum 30 s — ESP32 polls every 30 s). A deal expires automatically, so a missed poll cannot show stale data.
 * **"min_price"**: Global minimum price threshold (in RUB) to filter out empty boxes, cables, or broken parts.

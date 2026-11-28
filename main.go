@@ -28,6 +28,7 @@ const (
 	BASE_SITE        = "https://www.avito.ru"
 	maxItemsPerPage  = 50
 	maxDealsPerCycle = 10
+	blockStateFile   = "block_state.json"
 )
 
 type SearchTarget struct {
@@ -92,6 +93,41 @@ var (
 	blockCount   int
 	cleanCycles  int
 )
+
+type persistedBlockState struct {
+	BlockedUntilUnix int64 `json:"blocked_until_unix"`
+	BlockCount       int   `json:"block_count"`
+	CleanCycles      int   `json:"clean_cycles"`
+}
+
+func loadBlockState() {
+	data, err := os.ReadFile(blockStateFile)
+	if err != nil {
+		return
+	}
+	var s persistedBlockState
+	if err := json.Unmarshal(data, &s); err != nil {
+		return
+	}
+	blockedUntil = time.Unix(s.BlockedUntilUnix, 0)
+	blockCount = s.BlockCount
+	cleanCycles = s.CleanCycles
+	if wait := time.Until(blockedUntil); wait > 0 {
+		fmt.Printf("Restored IP block state: %s left, block #%d\n", wait.Round(time.Second), blockCount)
+	}
+}
+
+func saveBlockState() {
+	s := persistedBlockState{
+		BlockedUntilUnix: blockedUntil.Unix(),
+		BlockCount:       blockCount,
+		CleanCycles:      cleanCycles,
+	}
+	data, err := json.Marshal(s)
+	if err == nil {
+		_ = os.WriteFile(blockStateFile, data, 0644)
+	}
+}
 
 func initDB() {
 	var err error
@@ -249,6 +285,7 @@ func handleIPBlock(cfg Config) {
 	}
 
 	blockedUntil = time.Now().Add(time.Duration(waitSec) * time.Second)
+	saveBlockState()
 	fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
 		blockCount, time.Duration(waitSec)*time.Second)
 	sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
@@ -654,6 +691,11 @@ func startParserLoop() {
 			os.Exit(1)
 		}
 	}()
+	loadBlockState()
+	if wait := time.Until(blockedUntil); wait > 0 {
+		fmt.Printf("Cooling down after IP block before launching browser: %s left...\n", wait.Round(time.Second))
+		time.Sleep(wait)
+	}
 	if err := prepareBrowserProfile(); err != nil {
 		panic(err)
 	}
@@ -801,6 +843,7 @@ func startParserLoop() {
 		if cleanCycles >= 3 {
 			blockCount = 0
 			cleanCycles = 0
+			saveBlockState()
 		}
 
 		if cycleCount%30 == 0 {
