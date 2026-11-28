@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"database/sql"
@@ -36,16 +36,18 @@ type SearchTarget struct {
 }
 
 type Config struct {
-	TgToken     string         `json:"tg_token"`
-	TgChatID    int64          `json:"tg_chat_id"`
-	TgProxy     string         `json:"tg_proxy"`
-	TgApiURL    string         `json:"tg_api_url"`
-	City        string         `json:"city"`
-	CitySlug    string         `json:"city_slug"`
-	MinPrice    int            `json:"min_price"`
-	OnlyPrivate *bool          `json:"only_private"`
-	StopWords   []string       `json:"stop_words"`
-	Targets     []SearchTarget `json:"targets"`
+	TgToken             string         `json:"tg_token"`
+	TgChatID            int64          `json:"tg_chat_id"`
+	TgProxy             string         `json:"tg_proxy"`
+	TgApiURL            string         `json:"tg_api_url"`
+	City                string         `json:"city"`
+	CitySlug            string         `json:"city_slug"`
+	MinPrice            int            `json:"min_price"`
+	OnlyPrivate         *bool          `json:"only_private"`
+	StopWords           []string       `json:"stop_words"`
+	Targets             []SearchTarget `json:"targets"`
+	BlockCooldownMinSec int            `json:"block_cooldown_min_sec"`
+	BlockCooldownMaxSec int            `json:"block_cooldown_max_sec"`
 }
 
 type AdResponse struct {
@@ -83,6 +85,10 @@ var (
 	adGeneration uint64
 	mu           sync.RWMutex
 	db           *sql.DB
+
+	blockedUntil time.Time
+	blockCount   int
+	cleanCycles  int
 )
 
 func initDB() {
@@ -195,21 +201,8 @@ func main() {
 	}
 }
 func cleanDiskCache(page *rod.Page) {
-	tempDir := os.TempDir()
-	patterns := []string{"rod*", "scoped_dir*", "chrome_*"}
-	_ = os.RemoveAll(filepath.Join("avito-profile", "Default", "Cache"))
-	_ = os.RemoveAll(filepath.Join("avito-profile", "Default", "Code Cache"))
-	_ = os.RemoveAll(filepath.Join("avito-profile", "Default", "Cache"))
-	_ = os.RemoveAll(filepath.Join("avito-profile", "Default", "Code Cache"))
-	for _, pat := range patterns {
-		matches, err := filepath.Glob(filepath.Join(tempDir, pat))
-		if err == nil {
-			for _, m := range matches {
-				_ = os.RemoveAll(m)
-			}
-		}
-	}
-
+	// The persistent Chrome profile (cookies, cache, session) is intentionally kept:
+	// wiping it on every start looks like a fresh bot and drops the Avito session.
 	if page != nil {
 		_, _ = page.Eval(`() => { if (window.caches) { caches.keys().then(ks => ks.forEach(k => caches.delete(k))); } }`)
 	}
@@ -217,7 +210,7 @@ func cleanDiskCache(page *rod.Page) {
 	if db != nil {
 		_, _ = db.Exec("DELETE FROM deals WHERE found_at < datetime('now', '-14 days')")
 	}
-	fmt.Println("Disk & browser cache cleaned.")
+	fmt.Println("Runtime cache and old deals cleaned (browser profile kept).")
 }
 
 func killOldParserChrome() error {
@@ -232,20 +225,6 @@ func killOldParserChrome() error {
 	if left != "" && left != "0" {
 		return fmt.Errorf("%s Chrome process(es) still hold the parser profile", left)
 	}
-	return nil
-}
-
-func humanRefreshBrowser() error {
-	script := filepath.Join("tools", "human_refresh.ps1")
-	if _, err := os.Stat(script); err != nil {
-		return fmt.Errorf("refresh helper not found: %w", err)
-	}
-	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("human refresh failed: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	fmt.Println("Human-like browser refresh:", strings.TrimSpace(string(out)))
 	return nil
 }
 
@@ -284,10 +263,12 @@ func buildFilteredFeedURL(cfg Config) string {
 
 func loadConfig() Config {
 	cfg := Config{
-		City:      "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
-		CitySlug:  "/moskva/",
-		MinPrice:  12000,
-		StopWords: []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
+		City:                "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
+		CitySlug:            "/moskva/",
+		MinPrice:            12000,
+		BlockCooldownMinSec: 600,
+		BlockCooldownMaxSec: 1800,
+		StopWords:           []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
 		Targets: []SearchTarget{
 			{Query: "rx 6600 xt", MaxPrice: 17500},
 			{Query: "rtx 4060", MaxPrice: 24500},
@@ -655,6 +636,10 @@ func startParserLoop() {
 
 	for {
 		cycleCount++
+		if wait := time.Until(blockedUntil); wait > 0 {
+			fmt.Printf("Cooling down after IP block: %s left...\n", wait.Round(time.Second))
+			time.Sleep(wait)
+		}
 		cfg := loadConfig()
 		ignored := loadIgnoredIDs("ignore.txt")
 
@@ -676,19 +661,38 @@ func startParserLoop() {
 		if err == nil {
 			lowerHTML := strings.ToLower(html)
 			if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
-				fmt.Println("WARNING: IP block / Captcha detected! Moving mouse to browser refresh like a human...")
-				sendTelegramText(cfg, "⚠️ Avito Captcha detected! Trying human-like refresh.", false)
-				if err := humanRefreshBrowser(); err != nil {
-					fmt.Println("WARN: human refresh failed:", err)
+				blockCount++
+				cleanCycles = 0
+
+				minSec := cfg.BlockCooldownMinSec
+				if minSec <= 0 {
+					minSec = 600
 				}
-				for i := 0; i < 60; i++ {
-					time.Sleep(3 * time.Second)
-					checkItems, e := page.Elements(`[data-marker="item"]`)
-					if e == nil && len(checkItems) > 0 {
-						fmt.Println("Captcha solved! Listings appeared, resuming immediately...")
-						break
-					}
+				if minSec > 7200 {
+					minSec = 7200
 				}
+				maxSec := cfg.BlockCooldownMaxSec
+				if maxSec < minSec {
+					maxSec = minSec
+				}
+				if maxSec > 7200 {
+					maxSec = 7200
+				}
+				shift := blockCount - 1
+				if shift > 3 {
+					shift = 3
+				}
+				waitSec := (minSec + rand.Intn(maxSec-minSec+1)) * (1 << uint(shift))
+				if waitSec > 7200 {
+					waitSec = 7200
+				}
+
+				blockedUntil = time.Now().Add(time.Duration(waitSec) * time.Second)
+				fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
+					blockCount, time.Duration(waitSec)*time.Second)
+				sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
+				time.Sleep(time.Duration(waitSec) * time.Second)
+				continue
 			}
 		}
 
@@ -774,6 +778,12 @@ func startParserLoop() {
 			latestAd = AdResponse{Found: false}
 			mu.Unlock()
 			fmt.Println("No matching listings posted today in feed.")
+		}
+
+		cleanCycles++
+		if cleanCycles >= 3 {
+			blockCount = 0
+			cleanCycles = 0
 		}
 
 		if cycleCount%30 == 0 {

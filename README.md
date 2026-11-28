@@ -20,7 +20,7 @@ The system continuously monitors new listings matching your target models and bu
 
 ### Key Features:
 * **Category Feed Scraping:** Scans the newest all-Russia category feed (`s=104&localPriority=1`) page by page while listings are still from today, and matches titles against all target models locally. City restriction is optional and disabled by default.
-* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, linear mouse movements, variable-speed scrolling, natural page reloads, and automatic backoff with captcha detection.
+* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, variable-speed scrolling and a persistent browser session. On Avito's "Проблема с IP" screen the scan stops immediately and backs off exponentially (no refresh attempts), since this block is network-level and cannot be bypassed from the browser.
 * **Today-Only Filter:** Triggers strictly on listings posted today (calendar day, Saratov time UTC+4). `"24 часа назад"` is not treated as today.
 * **Flexible Configuration (`config.json`):** Supports unlimited target models with individual maximum price ceilings, custom category slugs, and stop-words filtering (reloaded dynamically every cycle).
 * **Dynamic Blacklist (`ignore.txt`):** Ignore unwanted listing IDs without restarting the server (edit the file directly or call `GET /ignore?id=...`).
@@ -55,6 +55,8 @@ The system continuously monitors new listings matching your target models and bu
   "min_price": 10000,
   "cycle_wait_min_sec": 45,
   "cycle_wait_max_sec": 75,
+  "block_cooldown_min_sec": 600,
+  "block_cooldown_max_sec": 1800,
   "max_pages": 2,
   "display_slot_sec": 45,
   "stop_words": [
@@ -76,6 +78,7 @@ The system continuously monitors new listings matching your target models and bu
 * **"city_slug"**: Optional city prefix filter, e.g. `"/saratov/"`. Leave `""` to search all Russia with no geographic filter.
 * **"cities"** (optional): List of `{path, slug}` feeds to restrict search to specific cities. Empty/absent = all Russia. With several entries, one city is scanned per cycle (round-robin); `"scan_all_cities": true` scans all of them in one cycle (more requests, higher ban risk).
 * **"cycle_wait_min_sec" / "cycle_wait_max_sec"**: Random pause between cycles (default 45–75 s). `"long_break_every"` enables an extra break, `0` = disabled.
+* **"block_cooldown_min_sec" / "block_cooldown_max_sec"**: Random pause after an Avito IP block (default 600–1800 s). Consecutive blocks multiply this pause by 2, 4, then 8 (capped at 2 h); three clean cycles reset the multiplier.
 * **"max_pages"**: How many feed pages (`&p=2`, `&p=3`, …) to walk while listings are still from today.
 * **"display_slot_sec"**: How long each deal stays on the OLED (minimum 30 s — ESP32 polls every 30 s). A deal expires automatically, so a missed poll cannot show stale data.
 * **"min_price"**: Global minimum price threshold (in RUB) to filter out empty boxes, cables, or broken parts.
