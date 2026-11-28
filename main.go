@@ -86,6 +86,8 @@ func initDB() {
 		return
 	}
 
+	_, _ = db.Exec("PRAGMA busy_timeout = 2000")
+
 	schema := `
     CREATE TABLE IF NOT EXISTS deals (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,7 +181,10 @@ func main() {
 	})
 
 	fmt.Println("Server started on port 8080 (SQLite + Private Telegram + Auto-Clean enabled)...")
-	app.Listen(":8080")
+	if err := app.Listen(":8080"); err != nil {
+		fmt.Println("FATAL: cannot listen on :8080 (another instance may still be running):", err)
+		os.Exit(1)
+	}
 }
 func cleanDiskCache(page *rod.Page) {
 	tempDir := os.TempDir()
@@ -203,19 +208,36 @@ func cleanDiskCache(page *rod.Page) {
 
 	if db != nil {
 		_, _ = db.Exec("DELETE FROM deals WHERE found_at < datetime('now', '-14 days')")
-		_, _ = db.Exec("VACUUM")
 	}
 	fmt.Println("Disk & browser cache cleaned.")
 }
 
-func killOldParserChrome() {
+func killOldParserChrome() error {
 	fmt.Println("Cleaning up lingering parser browser processes...")
-	cmd := exec.Command("powershell", "-NoProfile", "-Command",
-		"Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe' AND CommandLine LIKE '%chrome-profile%'\" | Invoke-CimMethod -MethodName Terminate")
-	cmd.Run()
-	time.Sleep(1 * time.Second)
-	_ = os.Remove(filepath.Join("avito-profile", "SingletonLock"))
-	_ = os.Remove(filepath.Join("avito-profile", "SingletonCookie"))
+	script := `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -match 'avito-profile|chrome-profile' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800; @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -match 'avito-profile|chrome-profile' }).Count`
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to stop old parser Chrome: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	left := strings.TrimSpace(string(out))
+	if left != "" && left != "0" {
+		return fmt.Errorf("%s Chrome process(es) still hold the parser profile", left)
+	}
+	return nil
+}
+
+func prepareBrowserProfile() error {
+	if err := killOldParserChrome(); err != nil {
+		return err
+	}
+	// A stale DevToolsActivePort makes Rod connect to a dead debug port.
+	for _, dir := range []string{"avito-profile", "chrome-profile"} {
+		for _, name := range []string{"SingletonLock", "SingletonCookie", "SingletonSocket", "DevToolsActivePort"} {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+	return nil
 }
 
 func buildFilteredFeedURL(cfg Config) string {
@@ -573,17 +595,20 @@ func collectCandidatesFromPage(page *rod.Page, cfg Config, ignored map[string]bo
 func startParserLoop() {
 	defer func() {
 		if r := recover(); r != nil {
-			fmt.Printf("\n[CRASH] Parser panic: %v\nPress Enter to exit...\n", r)
-			var dummy string
-			fmt.Scanln(&dummy)
+			fmt.Printf("\n[CRASH] Parser panic: %v\n", r)
+			fmt.Println("Parser cannot continue. Exiting in 5 seconds so port 8080 and deals.db are released...")
+			time.Sleep(5 * time.Second)
+			os.Exit(1)
 		}
 	}()
-	killOldParserChrome()
+	if err := prepareBrowserProfile(); err != nil {
+		panic(err)
+	}
 	cleanDiskCache(nil)
-	_ = os.RemoveAll(filepath.Join(os.TempDir(), "avito-rod-profile"))
-	_ = os.RemoveAll(filepath.Join(os.TempDir(), "avito-rod-profile"))
 
-	u := launcher.New().UserDataDir(filepath.Join(os.TempDir(), "avito-rod-profile")).Set("remote-debugging-port", "0").UserDataDir(filepath.Join(os.TempDir(), "avito-rod-profile")).Set("remote-debugging-port", "0").UserDataDir(filepath.Join(os.TempDir(), "avito-rod-profile")).Set("remote-debugging-port", "0").UserDataDir("avito-profile").
+	u := launcher.New().
+		UserDataDir("avito-profile").
+		Set("remote-debugging-port", "0").
 		Leakless(false).
 		Headless(false).
 		NoSandbox(true).
