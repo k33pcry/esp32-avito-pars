@@ -28,7 +28,6 @@ const (
 	BASE_SITE        = "https://www.avito.ru"
 	maxItemsPerPage  = 50
 	maxDealsPerCycle = 10
-	blockStateFile   = "block_state.json"
 )
 
 type SearchTarget struct {
@@ -88,62 +87,7 @@ var (
 	adGeneration uint64
 	mu           sync.RWMutex
 	db           *sql.DB
-
-	blockedUntil time.Time
-	blockCount   int
-	cleanCycles  int
 )
-
-type persistedBlockState struct {
-	BlockedUntilUnix int64 `json:"blocked_until_unix"`
-	BlockCount       int   `json:"block_count"`
-	CleanCycles      int   `json:"clean_cycles"`
-}
-
-func sleepWithCountdown(d time.Duration, label string) {
-	end := time.Now().Add(d)
-	for {
-		left := time.Until(end)
-		if left <= 0 {
-			return
-		}
-		fmt.Printf("%s: %s left...\n", label, left.Round(time.Second))
-		step := 120 * time.Second
-		if left < step {
-			step = left
-		}
-		time.Sleep(step)
-	}
-}
-
-func loadBlockState() {
-	data, err := os.ReadFile(blockStateFile)
-	if err != nil {
-		return
-	}
-	var s persistedBlockState
-	if err := json.Unmarshal(data, &s); err != nil {
-		return
-	}
-	blockedUntil = time.Unix(s.BlockedUntilUnix, 0)
-	blockCount = s.BlockCount
-	cleanCycles = s.CleanCycles
-	if wait := time.Until(blockedUntil); wait > 0 {
-		fmt.Printf("Restored IP block state: %s left, block #%d\n", wait.Round(time.Second), blockCount)
-	}
-}
-
-func saveBlockState() {
-	s := persistedBlockState{
-		BlockedUntilUnix: blockedUntil.Unix(),
-		BlockCount:       blockCount,
-		CleanCycles:      cleanCycles,
-	}
-	data, err := json.Marshal(s)
-	if err == nil {
-		_ = os.WriteFile(blockStateFile, data, 0644)
-	}
-}
 
 func initDB() {
 	var err error
@@ -273,39 +217,13 @@ func isIPBlockHTML(html string) bool {
 }
 
 func handleIPBlock(cfg Config) {
-	blockCount++
-	cleanCycles = 0
-
-	minSec := cfg.BlockCooldownMinSec
-	if minSec <= 0 {
-		minSec = 600
+	waitSec := cfg.BlockCooldownMinSec
+	if waitSec <= 0 {
+		waitSec = 120
 	}
-	if minSec > 7200 {
-		minSec = 7200
-	}
-	maxSec := cfg.BlockCooldownMaxSec
-	if maxSec < minSec {
-		maxSec = minSec
-	}
-	if maxSec > 7200 {
-		maxSec = 7200
-	}
-
-	shift := blockCount - 1
-	if shift > 3 {
-		shift = 3
-	}
-	waitSec := (minSec + rand.Intn(maxSec-minSec+1)) * (1 << uint(shift))
-	if waitSec > 7200 {
-		waitSec = 7200
-	}
-
-	blockedUntil = time.Now().Add(time.Duration(waitSec) * time.Second)
-	saveBlockState()
-	fmt.Printf("WARNING: Avito IP block detected (block #%d). No reload attempts, pausing %s...\n",
-		blockCount, time.Duration(waitSec)*time.Second)
-	sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min before the next scan.", waitSec/60), false)
-	sleepWithCountdown(time.Duration(waitSec)*time.Second, "IP block pause")
+	fmt.Printf("WARNING: Avito IP block detected. Pausing %s...\n", time.Duration(waitSec)*time.Second)
+	sendTelegramText(cfg, fmt.Sprintf("⚠️ Avito IP block detected. Pausing %d min.", waitSec/60), false)
+	time.Sleep(time.Duration(waitSec) * time.Second)
 }
 
 func killOldParserChrome() error {
@@ -361,10 +279,10 @@ func loadConfig() Config {
 		City:                "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
 		CitySlug:            "/moskva/",
 		MinPrice:            12000,
-		CycleWaitMinSec:     90,
-		CycleWaitMaxSec:     180,
-		BlockCooldownMinSec: 600,
-		BlockCooldownMaxSec: 1800,
+		CycleWaitMinSec:     30,
+		CycleWaitMaxSec:     30,
+		BlockCooldownMinSec: 120,
+		BlockCooldownMaxSec: 120,
 		StopWords:           []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
 		Targets: []SearchTarget{
 			{Query: "rx 6600 xt", MaxPrice: 17500},
@@ -707,10 +625,6 @@ func startParserLoop() {
 			os.Exit(1)
 		}
 	}()
-	loadBlockState()
-	if wait := time.Until(blockedUntil); wait > 0 {
-		sleepWithCountdown(wait, "Cooling down after IP block before launching browser")
-	}
 	if err := prepareBrowserProfile(); err != nil {
 		panic(err)
 	}
@@ -738,23 +652,12 @@ func startParserLoop() {
 
 	for {
 		cycleCount++
-		if wait := time.Until(blockedUntil); wait > 0 {
-			sleepWithCountdown(wait, "Cooling down after IP block")
-		}
 		cfg := loadConfig()
 		ignored := loadIgnoredIDs("ignore.txt")
 
 		feedURL := fmt.Sprintf("%s/%s?s=104&localPriority=1", BASE_SITE, cfg.City)
-		fmt.Printf("[Cycle #%d] Scanning filtered feed (%d models in watchlist)...\n", cycleCount, len(cfg.Targets))
-
-		if cycleCount == 1 {
-			cleanCatURL := fmt.Sprintf("%s/%s", BASE_SITE, cfg.City)
-			_ = page.Timeout(15 * time.Second).Navigate(cleanCatURL)
-			randomSleep(3, 5)
-			_ = page.Timeout(15 * time.Second).Navigate(feedURL)
-		} else {
-			_ = page.Timeout(15 * time.Second).Navigate(feedURL)
-		}
+		fmt.Printf("[Cycle #%d] Scanning one feed page (%d models in watchlist)...\n", cycleCount, len(cfg.Targets))
+		_ = page.Timeout(15 * time.Second).Navigate(feedURL)
 
 		randomSleep(5, 8)
 
@@ -766,23 +669,6 @@ func startParserLoop() {
 
 		scrollThroughTodayItems(page)
 		candidates := collectCandidatesFromPage(page, cfg, ignored, true)
-
-		if cycleCount == 1 {
-			fmt.Println("First cycle: scanning page 2 as well (50 positions per page)...")
-			randomSleep(25, 45)
-			if err2 := page.Timeout(15 * time.Second).Navigate(feedURL + "&p=2"); err2 == nil {
-				randomSleep(6, 10)
-				html2, err2 := page.HTML()
-				if err2 == nil && isIPBlockHTML(html2) {
-					handleIPBlock(cfg)
-					continue
-				}
-
-				scrollThroughTodayItems(page)
-				candidates = append(candidates, collectCandidatesFromPage(page, cfg, ignored, false)...)
-			}
-
-		}
 
 		if len(candidates) > 0 {
 			sort.SliceStable(candidates, func(i, j int) bool {
@@ -853,30 +739,12 @@ func startParserLoop() {
 			fmt.Println("No matching listings posted today in feed.")
 		}
 
-		cleanCycles++
-		if cleanCycles >= 3 {
-			blockCount = 0
-			cleanCycles = 0
-			saveBlockState()
+		waitSec := cfg.CycleWaitMinSec
+		if waitSec <= 0 {
+			waitSec = 30
 		}
-
-		if cycleCount%30 == 0 {
-			fmt.Println("Taking a short human break (2-3 mins) and cleaning cache...")
-			cleanDiskCache(page)
-			randomSleep(120, 180)
-		} else {
-			waitMin := cfg.CycleWaitMinSec
-			if waitMin <= 0 {
-				waitMin = 90
-			}
-			waitMax := cfg.CycleWaitMaxSec
-			if waitMax < waitMin {
-				waitMax = waitMin
-			}
-			waitSec := waitMin + rand.Intn(waitMax-waitMin+1)
-			fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
-			time.Sleep(time.Duration(waitSec) * time.Second)
-		}
+		fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
+		time.Sleep(time.Duration(waitSec) * time.Second)
 	}
 
 }

@@ -66,7 +66,7 @@ try {
     # 1. Back up everything private outside the repository.
     # Browser profiles are intentionally NOT copied or removed: files like Cookies
     # can be locked by Chrome. They are gitignored and blocked in staging below.
-    $Protected = @("config.json", "ignore.txt", "deals.db", "block_state.json", "search_audit_dump.html")
+    $Protected = @("config.json", "ignore.txt", "deals.db", "search_audit_dump.html")
     $present = @()
     New-Item -ItemType Directory -Path $Backup -Force | Out-Null
     foreach ($name in $Protected) {
@@ -92,7 +92,7 @@ try {
     if ($cfg.PSObject.Properties.Name -contains "tg_proxy") { $cfg.tg_proxy = "" }
     [System.IO.File]::WriteAllText($ConfigPath, ($cfg | ConvertTo-Json -Depth 12), $Utf8NoBom)
 
-    foreach ($name in @("ignore.txt", "deals.db", "block_state.json", "search_audit_dump.html")) {
+    foreach ($name in @("ignore.txt", "deals.db", "search_audit_dump.html")) {
         $p = Join-Path $Repo $name
         if (Test-Path -LiteralPath $p) {
             Remove-Item -LiteralPath $p -Recurse -Force
@@ -106,7 +106,7 @@ try {
 
     # 4. Fail closed if anything sensitive still reached the index.
     $staged = git diff --cached --name-only
-    $blocked = @("config.json", "ignore.txt", "deals.db", "block_state.json", "avito-profile/", "chrome-profile/", "search_audit_dump.html")
+    $blocked = @("config.json", "ignore.txt", "deals.db", "avito-profile/", "chrome-profile/", "search_audit_dump.html")
     foreach ($f in $staged) {
         foreach ($b in $blocked) {
             if ($f -eq $b -or $f.StartsWith($b, [System.StringComparison]::OrdinalIgnoreCase)) {
