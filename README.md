@@ -19,9 +19,9 @@ The system continuously monitors new listings matching your target models and bu
 ``
 
 ### Key Features:
-* **Single-Feed Category Scraping:** Scans the newest category feed (`s=104&localPriority=1`) in a single page load and matches titles against all target models locally—minimizing request frequency and avoiding IP blocks.
-* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, linear mouse movements, variable-speed scrolling, natural page reloads, and automatic backoff with captcha detection.
-* **Today-Only Filter:** Triggers strictly on fresh listings posted today.
+* **Category Feed Scraping:** Scans the newest all-Russia category feed (`s=104&localPriority=1`) page by page while listings are still from today, and matches titles against all target models locally. City restriction is optional and disabled by default.
+* **Anti-Bot & Human Behavior Simulation:** Uses `go-rod/stealth`, variable-speed scrolling and a persistent browser session. Each cycle checks two feed pages (50 positions each); on Avito's "Проблема с IP" screen the scan stops and rests for 2 minutes before retrying.
+* **Today-Only Filter:** Triggers strictly on listings posted today (calendar day, Saratov time UTC+4). `"24 часа назад"` is not treated as today.
 * **Flexible Configuration (`config.json`):** Supports unlimited target models with individual maximum price ceilings, custom category slugs, and stop-words filtering (reloaded dynamically every cycle).
 * **Dynamic Blacklist (`ignore.txt`):** Ignore unwanted listing IDs without restarting the server (edit the file directly or call `GET /ignore?id=...`).
 * **UDP Auto-Discovery:** ESP32 automatically detects your PC's local IP address on the network, even if your router reassigns it via DHCP.
@@ -50,9 +50,15 @@ The system continuously monitors new listings matching your target models and bu
 
 ``json
 {
-  "city": "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
-  "city_slug": "/moskva/",
+  "city": "rossiya/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
+  "city_slug": "",
   "min_price": 10000,
+  "cycle_wait_min_sec": 30,
+  "cycle_wait_max_sec": 30,
+  "block_cooldown_min_sec": 120,
+  "block_cooldown_max_sec": 120,
+  "max_pages": 2,
+  "display_slot_sec": 45,
   "stop_words": [
     "нерабоч",
     "на запчасти",
@@ -68,7 +74,13 @@ The system continuously monitors new listings matching your target models and bu
 ``
 
 * **"city"**: City slug or full category path from the Avito URL.
-* **"city_slug"**: Prefix used to strictly verify that the listing belongs to your city (e.g., "/moskva/"). Prevents cross-region delivery ads from slipping through.
+* **"city"**: Full category path. `"rossiya/..."` — all Russia (default).
+* **"city_slug"**: Optional city prefix filter, e.g. `"/saratov/"`. Leave `""` to search all Russia with no geographic filter.
+* **"cities"** (optional): List of `{path, slug}` feeds to restrict search to specific cities. Empty/absent = all Russia. With several entries, one city is scanned per cycle (round-robin); `"scan_all_cities": true` scans all of them in one cycle (more requests, higher ban risk).
+* **"cycle_wait_min_sec" / "cycle_wait_max_sec"**: Pause between cycles (default 30 s).
+* **"block_cooldown_min_sec" / "block_cooldown_max_sec"**: Pause after an Avito IP block (default 120 s).
+* **"max_pages"**: How many feed pages (`&p=2`, `&p=3`, …) to walk while listings are still from today.
+* **"display_slot_sec"**: How long each deal stays on the OLED (minimum 30 s — ESP32 polls every 30 s). A deal expires automatically, so a missed poll cannot show stale data.
 * **"min_price"**: Global minimum price threshold (in RUB) to filter out empty boxes, cables, or broken parts.
 * **"stop_words"**: Case-insensitive list of forbidden substrings checked against both title and snippet description.
 * **"targets"**: List of models ("query"), each with its own maximum price ceiling ("max_price"). Longer model names take priority automatically (e.g., "rtx 3070 ti" overrides "rtx 3070").

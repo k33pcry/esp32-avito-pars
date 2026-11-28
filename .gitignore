@@ -1,7 +1,14 @@
 avito-radar.exe
 chrome-profile/
+avito-profile/
 ignore.txt
 
 config.json
+secrets.json
+.env
 
 *.exe~
+
+deals.db
+search_audit_dump.html
+*.log
