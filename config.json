@@ -1,152 +1,70 @@
 ﻿{
-    "tg_token":  "8832259403:AAG66g-hobCnGrLmonCOroXWhDb43N-05w0",
-    "tg_chat_id":  5141689169,
-    "tg_api_url":  "https://weathered-cloud-3afc.k33pcry.workers.dev/",
-    "city":  "rossiya/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
-    "city_slug":  "",
-    "min_price":  6000,
-    "cycle_wait_min_sec":  30,
-    "cycle_wait_max_sec":  30,
-    "max_pages":  2,
-    "scroll_step_min_px":  400,
-    "scroll_step_max_px":  600,
-    "max_scroll_steps":  40,
-    "idle_scroll_limit":  3,
-    "display_slot_sec":  45,
-    "long_break_every":  0,
-    "stop_words":  [
-                       "нерабоч",
-                       "Не рабочая карта",
-                       "на запчасти",
-                       "артефакт",
-                       "коробка",
-                       "куплю",
-                       "выкуп",
-                       "не включается",
-                       "ремонт",
-                       "донор",
-                       "прогар",
-                       "отвал",
-                       "брак",
-                       "щелкает",
-                       "Не стартует",
-                       "не стартует",
-                       "дросели",
-                       "дроссели",
-                       "артефакты",
-                       "перестала",
-                       "Перестала",
-                       "НА восстановление",
-                       "восстановление",
-                       "неисправное",
-                       "на запчасти",
-                       "забронировано",
-                       "Забронировано",
-                       "ПОД РЕМОНТ",
-                       "НЕРАБОЧАЯ"
-                   ],
-    "targets":  [
-                    {
-                        "query":  "rx 6600 xt",
-                        "max_price":  17500
-                    },
-                    {
-                        "query":  "rx 6650 xt",
-                        "max_price":  18500
-                    },
-                    {
-                        "query":  "rx 7600",
-                        "max_price":  21000
-                    },
-                    {
-                        "query":  "rtx 3060 ti",
-                        "max_price":  27000
-                    },
-                    {
-                        "query":  "rtx 3060",
-                        "max_price":  20000
-                    },
-                    {
-                        "query":  "rtx 3080 ti",
-                        "max_price":  27000
-                    },
-                    {
-                        "query":  "rx 6700 xt",
-                        "max_price":  22500
-                    },
-                    {
-                        "query":  "rx 6750 xt",
-                        "max_price":  24000
-                    },
-                    {
-                        "query":  "rtx 4060",
-                        "max_price":  24500
-                    },
-                    {
-                        "query":  "rtx 3070",
-                        "max_price":  24500
-                    },
-                    {
-                        "query":  "rtx 3070 ti",
-                        "max_price":  26500
-                    },
-                    {
-                        "query":  "rx 6800",
-                        "max_price":  27000
-                    },
-                    {
-                        "query":  "rx 6800 xt",
-                        "max_price":  29500
-                    },
-                    {
-                        "query":  "rtx 4060 ti",
-                        "max_price":  30000
-                    },
-                    {
-                        "query":  "rtx 2060",
-                        "max_price":  23000
-                    },
-                    {
-                        "query":  "rx 7700 xt",
-                        "max_price":  33000
-                    },
-                    {
-                        "query":  "rtx 3080",
-                        "max_price":  33000
-                    },
-                    {
-                        "query":  "rtx 4070",
-                        "max_price":  42000
-                    },
-                    {
-                        "query":  "rx 7800 xt",
-                        "max_price":  42000
-                    },
-                    {
-                        "query":  "gtx 1660 super",
-                        "max_price":  10000
-                    },
-                    {
-                        "query":  "gtx 1660 ti",
-                        "max_price":  10000
-                    },
-                    {
-                        "query":  "rtx 2080 super",
-                        "max_price":  17000
-                    },
-                    {
-                        "query":  "rtx 2080 ti",
-                        "max_price":  27000
-                    },
-                    {
-                        "query":  "rtx 2070",
-                        "max_price":  25000
-                    },
-                    {
-                        "query":  "rtx 2070 super",
-                        "max_price":  27000
-                    }
-                ],
-    "block_cooldown_min_sec":  120,
-    "block_cooldown_max_sec":  120
+    "tg_token": "8832259403:AAG66g-hobCnGrLmonCOroXWhDb43N-05w0",
+    "tg_chat_id": 5141689169,
+    "tg_api_url": "https://weathered-cloud-3afc.k33pcry.workers.dev/",
+    "city": "all/tovary_dlya_kompyutera/komplektuyuschie/operativnaya_pamyat-ASgBAgICAkTGB~pm7gnYZw",
+    "city_slug": "",
+    "min_price": 1500,
+    "cycle_wait_min_sec": 30,
+    "cycle_wait_max_sec": 30,
+    "max_pages": 2,
+    "scroll_step_min_px": 400,
+    "scroll_step_max_px": 600,
+    "max_scroll_steps": 40,
+    "idle_scroll_limit": 3,
+    "display_slot_sec": 45,
+    "long_break_every": 0,
+    "stop_words": [
+        "нерабоч",
+        "не рабочая",
+        "на запчасти",
+        "куплю",
+        "выкуп",
+        "ремонт",
+        "донор",
+        "брак",
+        "забронировано",
+        "ddr3",
+        "ddr2",
+        "so-dimm",
+        "sodimm",
+        "so dimm",
+        "ноутбук",
+        "ноутбуч",
+        "imac",
+        "ecc",
+        "reg",
+        "rdimm",
+        "lrdimm",
+        "сервер",
+        "xeon",
+        "blade",
+        "блейд",
+        "мулляж",
+        "радиатор"
+    ],
+    "targets": [
+        {
+            "query": "ddr4 8gb",
+            "max_price": 3200
+        },
+        {
+            "query": "ddr4 16gb",
+            "max_price": 6500
+        },
+        {
+            "query": "ddr4 32gb",
+            "max_price": 13000
+        },
+        {
+            "query": "ddr5 16gb",
+            "max_price": 13000
+        },
+        {
+            "query": "ddr5 32gb",
+            "max_price": 26000
+        }
+    ],
+    "block_cooldown_min_sec": 120,
+    "block_cooldown_max_sec": 120
 }

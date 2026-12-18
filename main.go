@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -18,9 +20,11 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/gofiber/fiber/v3"
+	_ "modernc.org/sqlite"
 )
 
 const BASE_SITE = "https://avito.ru"
+const SHORT_SITE = "https://avito.ru"
 const MAX_DEALS = 10
 
 type SearchTarget struct {
@@ -29,11 +33,25 @@ type SearchTarget struct {
 }
 
 type Config struct {
-	City      string         `json:"city"`
-	CitySlug  string         `json:"city_slug"`
-	MinPrice  int            `json:"min_price"`
-	StopWords []string       `json:"stop_words"`
-	Targets   []SearchTarget `json:"targets"`
+	TgToken             string         `json:"tg_token"`
+	TgChatID            int64          `json:"tg_chat_id"`
+	TgAPIURL            string         `json:"tg_api_url"`
+	City                string         `json:"city"`
+	CitySlug            string         `json:"city_slug"`
+	MinPrice            int            `json:"min_price"`
+	CycleWaitMinSec     int            `json:"cycle_wait_min_sec"`
+	CycleWaitMaxSec     int            `json:"cycle_wait_max_sec"`
+	MaxPages            int            `json:"max_pages"`
+	ScrollStepMinPx     int            `json:"scroll_step_min_px"`
+	ScrollStepMaxPx     int            `json:"scroll_step_max_px"`
+	MaxScrollSteps      int            `json:"max_scroll_steps"`
+	IdleScrollLimit     int            `json:"idle_scroll_limit"`
+	DisplaySlotSec      int            `json:"display_slot_sec"`
+	LongBreakEvery      int            `json:"long_break_every"`
+	StopWords           []string       `json:"stop_words"`
+	Targets             []SearchTarget `json:"targets"`
+	BlockCooldownMinSec int            `json:"block_cooldown_min_sec"`
+	BlockCooldownMaxSec int            `json:"block_cooldown_max_sec"`
 }
 
 type AdResponse struct {
@@ -44,9 +62,11 @@ type AdResponse struct {
 }
 
 type DealCandidate struct {
-	Ad      AdResponse
-	Savings int
-	Element *rod.Element
+	Ad       AdResponse
+	RawTitle string
+	ShortURL string
+	Savings  int
+	Element  *rod.Element
 }
 
 var (
@@ -54,29 +74,94 @@ var (
 	topDeals   []AdResponse
 	queueToken int
 	mu         sync.RWMutex
+	db         *sql.DB
 )
 
+func initDB() {
+	var err error
+	db, err = sql.Open("sqlite", "deals.db")
+	if err != nil {
+		fmt.Printf("[DB ERROR] Не удалось открыть deals.db: %v\n", err)
+		return
+	}
+
+	query := `
+	CREATE TABLE IF NOT EXISTS deals (
+		id TEXT PRIMARY KEY,
+		title TEXT,
+		price INTEGER,
+		savings INTEGER,
+		url TEXT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);`
+	if _, err := db.Exec(query); err != nil {
+		fmt.Printf("[DB ERROR] Не удалось создать таблицу deals: %v\n", err)
+		return
+	}
+	fmt.Println("[DB OK] База данных deals.db готова")
+}
+
+func saveDealToDB(c DealCandidate) {
+	if db == nil {
+		return
+	}
+	_, err := db.Exec(
+		`INSERT OR IGNORE INTO deals (id, title, price, savings, url) VALUES (?, ?, ?, ?, ?)`,
+		c.Ad.ID, c.RawTitle, c.Ad.Price, c.Savings, c.ShortURL,
+	)
+	if err != nil {
+		fmt.Printf("[DB ERROR] Ошибка записи лота %s: %v\n", c.Ad.ID, err)
+	}
+}
+
 func main() {
+	initDB()
+	if db != nil {
+		defer db.Close()
+	}
+
 	go startUDPDiscovery()
 	go startParserLoop()
 
 	app := fiber.New()
 
-	// Эндпоинт для ESP32 (показывает объявления из топ-10 по очереди)
 	app.Get("/rx6600", func(c fiber.Ctx) error {
 		mu.RLock()
 		defer mu.RUnlock()
 		return c.JSON(latestAd)
 	})
 
-	// Эндпоинт для просмотра всего списка до 10 найденных объявлений в браузере
 	app.Get("/top10", func(c fiber.Ctx) error {
 		mu.RLock()
 		defer mu.RUnlock()
 		return c.JSON(topDeals)
 	})
 
-	// Добавление ID в черный список и немедленная очистка экрана ESP32
+	app.Get("/history", func(c fiber.Ctx) error {
+		if db == nil {
+			return c.Status(500).SendString("DB not initialized")
+		}
+		rows, err := db.Query(`SELECT id, title, price, savings, url, created_at FROM deals ORDER BY created_at DESC LIMIT 200`)
+		if err != nil {
+			return c.Status(500).SendString(err.Error())
+		}
+		defer rows.Close()
+
+		var sb strings.Builder
+		sb.WriteString(`<html><head><meta charset="utf-8"><title>Найденные объявления</title></head><body><h2>История находок (SQLite)</h2><table border="1" cellpadding="6" cellspacing="0"><tr><th>Время</th><th>Название</th><th>Цена</th><th>Выгода</th><th>Ссылка</th></tr>`)
+		for rows.Next() {
+			var id, title, url, createdAt string
+			var price, savings int
+			if err := rows.Scan(&id, &title, &price, &savings, &url, &createdAt); err == nil {
+				sb.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td>%d ₽</td><td>%d ₽</td><td><a href="%s" target="_blank">%s</a></td></tr>`,
+					createdAt, escapeHTML(title), price, savings, url, url))
+			}
+		}
+		sb.WriteString(`</table></body></html>`)
+		c.Set("Content-Type", "text/html; charset=utf-8")
+		return c.SendString(sb.String())
+	})
+
 	app.Get("/ignore", func(c fiber.Ctx) error {
 		id := c.Query("id")
 		if id == "" {
@@ -103,11 +188,9 @@ func main() {
 		return c.SendString("ID " + id + " added to ignore.txt")
 	})
 
-	fmt.Println("Server started on port 8080...")
+	fmt.Println("Server started on port 8080... (History: http://localhost:8080/history)")
 	app.Listen(":8080")
 }
-
-// Terminate lingering parser Chrome processes
 func killOldParserChrome() {
 	fmt.Println("Cleaning up lingering parser browser processes...")
 	cmd := exec.Command("powershell", "-NoProfile", "-Command",
@@ -118,14 +201,20 @@ func killOldParserChrome() {
 
 func loadConfig() Config {
 	cfg := Config{
-		City:      "moskva/tovary_dlya_kompyutera/komplektuyuschie/videokarty-ASgBAgICAkTGB~pm7gmmZw",
-		CitySlug:  "/moskva/",
-		MinPrice:  12000,
-		StopWords: []string{"нерабоч", "на запчасти", "артефакт", "коробка", "куплю"},
-		Targets: []SearchTarget{
-			{Query: "rx 6600 xt", MaxPrice: 17500},
-			{Query: "rtx 4060", MaxPrice: 24500},
-		},
+		TgAPIURL:            "https://telegram.org",
+		City:                "all/tovary_dlya_kompyutera/komplektuyuschie/operativnaya_pamyat-ASgBAgICAkTGB~pm7gnYZw",
+		MinPrice:            1500,
+		CycleWaitMinSec:     30,
+		CycleWaitMaxSec:     30,
+		MaxPages:            2,
+		ScrollStepMinPx:     400,
+		ScrollStepMaxPx:     600,
+		MaxScrollSteps:      40,
+		IdleScrollLimit:     3,
+		DisplaySlotSec:      45,
+		LongBreakEvery:      0,
+		BlockCooldownMinSec: 120,
+		BlockCooldownMaxSec: 120,
 	}
 
 	data, err := os.ReadFile("config.json")
@@ -135,7 +224,6 @@ func loadConfig() Config {
 		return cfg
 	}
 
-	// Удаляем невидимый UTF-8 BOM (\ufeff), который добавляет Блокнот Windows
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
 	if err := json.Unmarshal(data, &cfg); err != nil {
@@ -143,11 +231,47 @@ func loadConfig() Config {
 		return cfg
 	}
 
+	if cfg.MaxPages < 1 {
+		cfg.MaxPages = 1
+	}
+	if cfg.DisplaySlotSec < 5 {
+		cfg.DisplaySlotSec = 45
+	}
+	if cfg.TgAPIURL == "" {
+		cfg.TgAPIURL = "https://telegram.org"
+	}
+
 	fmt.Println("[CONFIG OK] Настройки успешно загружены из config.json")
 	return cfg
 }
 
-// UDP broadcast listener for automatic server IP discovery by ESP32
+func sendTelegram(cfg Config, text string) {
+	if cfg.TgToken == "" || cfg.TgChatID == 0 {
+		return
+	}
+	baseURL := strings.TrimRight(cfg.TgAPIURL, "/")
+	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", baseURL, cfg.TgToken)
+
+	payload := map[string]interface{}{
+		"chat_id":                  cfg.TgChatID,
+		"text":                     text,
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": false,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Post(endpoint, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		fmt.Printf("[TG ERROR] %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+}
+
 func startUDPDiscovery() {
 	addr, err := net.ResolveUDPAddr("udp", ":8888")
 	if err != nil {
@@ -186,7 +310,6 @@ func isPostedToday(dateText string) bool {
 		strings.Contains(lower, "только что")
 }
 
-// Match model using word boundaries so "rx 6600" never falsely matches laptop "rx 6600m"
 func matchTarget(text string, targets []SearchTarget) (SearchTarget, bool) {
 	lowerText := strings.ToLower(text)
 	var bestMatch SearchTarget
@@ -214,29 +337,60 @@ func matchTarget(text string, targets []SearchTarget) (SearchTarget, bool) {
 }
 
 func randomSleep(minSec, maxSec int) {
-	sec := minSec + rand.Intn(maxSec-minSec+1)
+	if maxSec < minSec {
+		maxSec = minSec
+	}
+	sec := minSec
+	if maxSec > minSec {
+		sec += rand.Intn(maxSec - minSec + 1)
+	}
 	time.Sleep(time.Duration(sec) * time.Second)
 }
 
 func randomSleepMs(minMs, maxMs int) {
-	ms := minMs + rand.Intn(maxMs-minMs+1)
+	if maxMs < minMs {
+		maxMs = minMs
+	}
+	ms := minMs
+	if maxMs > minMs {
+		ms += rand.Intn(maxMs - minMs + 1)
+	}
 	time.Sleep(time.Duration(ms) * time.Millisecond)
 }
 
-// Scroll down gradually until yesterday's listings appear (max 6 scroll bursts) to capture all today's deals
-func scrollThroughTodayItems(page *rod.Page) {
+func scrollThroughTodayItems(page *rod.Page, cfg Config) {
+	minStep := cfg.ScrollStepMinPx
+	if minStep <= 0 {
+		minStep = 400
+	}
+	maxStep := cfg.ScrollStepMaxPx
+	if maxStep < minStep {
+		maxStep = minStep + 200
+	}
+	maxSteps := cfg.MaxScrollSteps
+	if maxSteps <= 0 {
+		maxSteps = 40
+	}
+	idleLimit := cfg.IdleScrollLimit
+	if idleLimit <= 0 {
+		idleLimit = 3
+	}
+
 	moves := 2 + rand.Intn(2)
 	for i := 0; i < moves; i++ {
 		targetX := float64(250 + rand.Intn(850))
 		targetY := float64(180 + rand.Intn(550))
 		page.Mouse.MustMoveTo(targetX, targetY)
-		randomSleepMs(250, 700)
+		randomSleepMs(200, 550)
 	}
 
-	for step := 0; step < 6; step++ {
-		scrollDown := float64(500 + rand.Intn(350))
-		page.Mouse.Scroll(0, scrollDown, 6+rand.Intn(4))
-		randomSleepMs(900, 1600)
+	prevCount := 0
+	idleCount := 0
+
+	for step := 0; step < maxSteps; step++ {
+		scrollDown := float64(minStep + rand.Intn(maxStep-minStep+1))
+		page.Mouse.Scroll(0, scrollDown, 5+rand.Intn(4))
+		randomSleepMs(750, 1350)
 
 		dates, err := page.Elements(`[data-marker="item-date"]`)
 		if err == nil && len(dates) > 0 {
@@ -244,17 +398,19 @@ func scrollThroughTodayItems(page *rod.Page) {
 			if !isPostedToday(lastDate) {
 				break
 			}
+			if len(dates) == prevCount {
+				idleCount++
+				if idleCount >= idleLimit {
+					break
+				}
+			} else {
+				prevCount = len(dates)
+				idleCount = 0
+			}
 		}
 	}
-
-	if rand.Intn(100) < 40 {
-		page.Mouse.Scroll(0, -float64(150+rand.Intn(200)), 4)
-		randomSleepMs(400, 900)
-	}
 }
-
-// Поочередно отправляет найденные объявления (до 10 шт.) на ESP32 по 25 секунд на каждое
-func broadcastDealsQueue(deals []AdResponse) {
+func broadcastDealsQueue(deals []AdResponse, slotSec int) {
 	mu.Lock()
 	queueToken++
 	currentToken := queueToken
@@ -271,7 +427,7 @@ func broadcastDealsQueue(deals []AdResponse) {
 			latestAd = ad
 			mu.Unlock()
 
-			time.Sleep(25 * time.Second)
+			time.Sleep(time.Duration(slotSec) * time.Second)
 		}
 
 		mu.Lock()
@@ -298,7 +454,7 @@ func startParserLoop() {
 	page.MustEvalOnNewDocument(`Object.defineProperty(navigator, 'webdriver', {get: () => undefined})`)
 
 	page.MustNavigate(BASE_SITE)
-	randomSleep(4, 7)
+	randomSleep(4, 6)
 
 	cycleCount := 0
 
@@ -307,50 +463,37 @@ func startParserLoop() {
 		cfg := loadConfig()
 		ignored := loadIgnoredIDs("ignore.txt")
 
-		feedURL := fmt.Sprintf("%s/%s?s=104&localPriority=1", BASE_SITE, cfg.City)
-		fmt.Printf("[Cycle #%d] Scanning fresh category feed (%d models in watchlist)...\n", cycleCount, len(cfg.Targets))
-
-		if cycleCount == 1 {
-			page.MustNavigate(feedURL)
-		} else {
-			page.Mouse.Scroll(0, -3000, 6)
-			randomSleepMs(500, 1200)
-			searchBtn, err := page.Timeout(5 * time.Second).Element(`[data-marker="search-form/submit-button"]`)
-			if err == nil {
-				_ = searchBtn.Timeout(5*time.Second).Click("left", 1)
-			} else {
-				_ = page.Timeout(15 * time.Second).Navigate(feedURL)
-			}
-		}
-
-		randomSleep(6, 10)
-
-		// Check for IP block / Captcha
-		html, err := page.HTML()
-		if err == nil {
-			lowerHTML := strings.ToLower(html)
-			if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
-				fmt.Println("WARNING: IP block / Captcha detected! Waiting 3 mins (or solve captcha in browser to resume immediately)...")
-				for i := 0; i < 12; i++ {
-					time.Sleep(15 * time.Second)
-					h, e := page.HTML()
-					if e == nil && !strings.Contains(strings.ToLower(h), "доступ ограничен") && !strings.Contains(strings.ToLower(h), "проблема с ip") {
-						fmt.Println("Block/Captcha cleared! Resuming scan...")
-						break
-					}
-				}
-				continue
-			}
-		}
-
-		scrollThroughTodayItems(page)
+		fmt.Printf("[Cycle #%d] Scanning feed across %d page(s) (%d targets)...\n", cycleCount, cfg.MaxPages, len(cfg.Targets))
 
 		var candidates []DealCandidate
 		seenInCycle := make(map[string]bool)
+		blocked := false
 
-		items, err := page.Elements(`[data-marker="item"]`)
+		for p := 1; p <= cfg.MaxPages; p++ {
+			feedURL := fmt.Sprintf("%s/%s?p=%d&s=104", BASE_SITE, cfg.City, p)
+			_ = page.Timeout(20 * time.Second).Navigate(feedURL)
+			randomSleep(5, 8)
 
-		if err == nil {
+			html, err := page.HTML()
+			if err == nil {
+				lowerHTML := strings.ToLower(html)
+				if strings.Contains(lowerHTML, "доступ ограничен") || strings.Contains(lowerHTML, "проблема с ip") {
+					fmt.Printf("WARNING: IP block / Captcha detected! Waiting %d-%d sec...\n", cfg.BlockCooldownMinSec, cfg.BlockCooldownMaxSec)
+					randomSleep(cfg.BlockCooldownMinSec, cfg.BlockCooldownMaxSec)
+					blocked = true
+					break
+				}
+			}
+
+			scrollThroughTodayItems(page, cfg)
+
+			items, err := page.Elements(`[data-marker="item"]`)
+			if err != nil {
+				continue
+			}
+
+			reachedYesterday := false
+
 			for _, item := range items {
 				idPtr, err := item.Attribute("data-item-id")
 				if err != nil || idPtr == nil {
@@ -365,6 +508,7 @@ func startParserLoop() {
 				dateEl, err := item.Element(`[data-marker="item-date"]`)
 				if err == nil {
 					if !isPostedToday(dateEl.MustText()) {
+						reachedYesterday = true
 						continue
 					}
 				}
@@ -421,10 +565,14 @@ func startParserLoop() {
 					savings = target.MaxPrice - price
 				}
 
+				shortURL := fmt.Sprintf("%s/%s", SHORT_SITE, id)
+
 				seenInCycle[id] = true
 				candidates = append(candidates, DealCandidate{
-					Savings: savings,
-					Element: item,
+					Savings:  savings,
+					Element:  item,
+					RawTitle: title,
+					ShortURL: shortURL,
 					Ad: AdResponse{
 						Found: true,
 						ID:    id,
@@ -433,32 +581,42 @@ func startParserLoop() {
 					},
 				})
 			}
+
+			if reachedYesterday {
+				break
+			}
+		}
+
+		if blocked {
+			continue
 		}
 
 		if len(candidates) > 0 {
-			// Сортируем от самой выгодной скидки к меньшей
 			sort.Slice(candidates, func(i, j int) bool {
 				return candidates[i].Savings > candidates[j].Savings
 			})
 
-			// Оставляем максимум 10 объявлений
 			if len(candidates) > MAX_DEALS {
 				candidates = candidates[:MAX_DEALS]
 			}
 
-			// Имитируем наведение курсора на самое выгодное объявление
 			if candidates[0].Element != nil {
-				candidates[0].Element.Hover()
-				randomSleepMs(400, 900)
+				_ = candidates[0].Element.Hover()
+				randomSleepMs(300, 700)
 			}
 
 			var selectedAds []AdResponse
+			var tgLines []string
+			tgLines = append(tgLines, fmt.Sprintf("🔥 <b>Найдены лоты (%d шт.):</b>\n", len(candidates)))
+
 			fmt.Printf("==> FOUND %d TODAY'S DEALS (TOP-%d):\n", len(candidates), MAX_DEALS)
 
 			f, fileErr := os.OpenFile("ignore.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 			for idx, c := range candidates {
 				selectedAds = append(selectedAds, c.Ad)
-				fmt.Printf("   #%d: %s | %d RUB (Save %d RUB) | ID: %s\n", idx+1, c.Ad.Title, c.Ad.Price, c.Savings, c.Ad.ID)
+				saveDealToDB(c)
+				fmt.Printf("   #%d: %s | %d RUB (Save %d RUB) | %s\n", idx+1, c.Ad.Title, c.Ad.Price, c.Savings, c.ShortURL)
+				tgLines = append(tgLines, fmt.Sprintf("%d. <b>%d ₽</b> (-%d ₽) — <a href=\"%s\">%s</a>", idx+1, c.Ad.Price, c.Savings, c.ShortURL, escapeHTML(c.RawTitle)))
 				if fileErr == nil {
 					f.WriteString("\n" + c.Ad.ID)
 				}
@@ -467,8 +625,9 @@ func startParserLoop() {
 				f.Close()
 			}
 
-			broadcastDealsQueue(selectedAds)
-		} else if err == nil && len(items) > 0 {
+			go sendTelegram(cfg, strings.Join(tgLines, "\n"))
+			broadcastDealsQueue(selectedAds, cfg.DisplaySlotSec)
+		} else {
 			mu.Lock()
 			queueToken++
 			latestAd = AdResponse{Found: false}
@@ -477,15 +636,33 @@ func startParserLoop() {
 			fmt.Println("No matching listings posted today in feed.")
 		}
 
-		if cycleCount%12 == 0 {
+		if cfg.LongBreakEvery > 0 && cycleCount%cfg.LongBreakEvery == 0 {
 			fmt.Println("Taking a short human break (6-8 mins)...")
 			randomSleep(360, 480)
 		} else {
-			waitSec := 140 + rand.Intn(31)
+			waitMin := cfg.CycleWaitMinSec
+			if waitMin <= 0 {
+				waitMin = 30
+			}
+			waitMax := cfg.CycleWaitMaxSec
+			if waitMax < waitMin {
+				waitMax = waitMin
+			}
+			waitSec := waitMin
+			if waitMax > waitMin {
+				waitSec += rand.Intn(waitMax - waitMin + 1)
+			}
 			fmt.Printf("Waiting %d seconds before Cycle #%d...\n", waitSec, cycleCount+1)
 			time.Sleep(time.Duration(waitSec) * time.Second)
 		}
 	}
+}
+
+func escapeHTML(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
 }
 
 func loadIgnoredIDs(filename string) map[string]bool {
